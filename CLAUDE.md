@@ -2,19 +2,19 @@
  
 ## Overview
  
-Pixel2Spline aims to turn black-and-white images into 2D spline multipatch geometries: boundary detection, spline approximation, multipatch construction. It is written in C++, built with CMake (3.16 or newer) and uses G+Smo as an external library. The pipeline is not implemented yet; `src/main.cpp` is a G+Smo smoke test and `square.xml` is its sample output.
+Pixel2Spline aims to turn black-and-white images into 2D spline multipatch geometries: boundary detection, spline approximation, multipatch construction. It is written in C++, built with CMake (3.16 or newer) and uses G+Smo as an external library. Implemented so far: fitting one black curve in an image with a B-spline (`pixel2spline`); multipatch construction is not implemented yet.
  
 ## Build and test
  
-Taken from `README.md` and `CMakeLists.txt`; TODO: verify by running them against a built G+Smo.
+Local G+Smo build: `~/dev/gismo/build`.
 
 ```bash
-cmake -S . -B build -Dgismo_DIR=/path/to/gismo/build
+cmake -S . -B build -Dgismo_DIR=/path/to/gismo/build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-./build/pixel2spline
+./build/pixel2spline -i data/open_curve.png -o out   # writes out.xml
 ```
 
-- Tests: TODO (none configured)
+- Tests: TODO (none configured); manual check with `data/*.png`
 - Lint: TODO (none configured)
  
 ## Structure
@@ -22,7 +22,10 @@ cmake --build build
 | Path | Content |
 |---|---|
 | `src/` | C++ sources |
+| `external/stb/` | Vendored `stb_image.h` (v2.34) |
+| `data/` | Sample images |
 | `CMakeLists.txt` | Build configuration |
+| `.claude/knowledges/` | Background on algorithms; code comments stay short |
 | `.claude/rules/` | Binding rules per artifact type |
 | `.claude/skills/<kebab-name>/SKILL.md` | Skills |
 | `.claude/agents/<kebab-name>.md` | Subagents |
