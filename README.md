@@ -4,7 +4,7 @@ From black-and-white images to 2D spline multipatch geometries, built on [G+Smo]
 
 The goal is to help users create new geometries using G+Smo.
 
-> **Status:** early project skeleton. So far it contains only a G+Smo smoke test; the image-to-multipatch pipeline is not implemented yet.
+> **Status:** early stage. A single black curve in an image can be fitted with a B-spline; multipatch construction is not implemented yet.
 
 ## Planned pipeline
 
@@ -42,19 +42,35 @@ cmake --build build
 ## Running
 
 ```bash
-./build/pixel2spline
+./build/pixel2spline -i data/closed_curve.png -o closed_curve
 ```
 
-The current program creates a B-spline unit square as a multipatch, prints it, and writes it to `square.xml` in the working directory.
+The program reads an image (PNG, JPG, BMP, ...) containing one dark, non-branching curve, open or closed, reduces the stroke to its centreline, fits a B-spline adaptively until the maximum distance is below the tolerance, and writes the curve as G+Smo XML (`closed_curve.xml`). Coordinates are in pixels with the y axis pointing up.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-t, --tol` | 1 | Max point distance in pixels |
+| `-d, --degree` | 3 | Spline degree |
+| `-m, --max-ctrl` | 200 | Max number of control points |
+| `-b, --threshold` | 128 | Grey value below which a pixel counts as black |
+| `-s, --spur` | 10 | Max length of skeleton side branches to prune |
+| `-n, --normalize` | off | Scale coordinates by 1/max(width, height) |
+
+The wrapper `.claude/skills/pixel-to-curves/pixel-to-curves.sh <image> [output.xml]` builds the program if needed and runs it.
 
 ## Project structure
 
 ```
 .
-├── CMakeLists.txt   # Build configuration
-├── square.xml       # Sample output of the smoke test
+├── CMakeLists.txt     # Build configuration
+├── data/              # Sample images
+├── external/stb/      # stb_image.h (image loading)
 └── src/
-    └── main.cpp     # G+Smo smoke test
+    ├── main.cpp       # Command line interface
+    ├── image.*        # Load and binarize the image
+    ├── skeleton.*     # Thinning to a 1-pixel centreline
+    ├── trace.*        # Order the pixels into a polyline
+    └── fit.*          # Adaptive B-spline fit
 ```
 
 ## Contributing
