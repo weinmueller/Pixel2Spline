@@ -4,7 +4,7 @@ From black-and-white images to 2D spline multipatch geometries, built on [G+Smo]
 
 The goal is to help users create new geometries using G+Smo.
 
-> **Status:** early stage. A single black curve in an image can be fitted with a B-spline, and a region with four corners can be turned into one B-spline patch; decomposition into several patches is not implemented yet.
+> **Status:** early stage. A single black curve in an image can be fitted with a B-spline, and a simply connected region can be turned into a conforming B-spline multipatch; regions with holes are not supported yet.
 
 ## Planned pipeline
 
@@ -62,7 +62,7 @@ The program reads an image (PNG, JPG, BMP, ...) containing one dark, non-branchi
 ./build/pixel2spline --patch -i data/quad_filled.png -o quad
 ```
 
-With `--patch` the program reads a single region, either filled black or drawn as a closed outline (detected automatically), detects its corners, fits the four sides with B-splines and builds a Coons patch, written as a G+Smo multipatch (`quad.xml`). The region must have exactly four corners. The options above apply, plus:
+With `--patch` the program reads a single region, either filled black or drawn as a closed outline (detected automatically), and detects its corners. A region with four corners becomes one Coons patch. Any other region (at least three corners), or any region when `--patch-size` is given, is triangulated, the triangles are paired into quadrilaterals, and every quadrilateral becomes a Coons patch; neighbouring patches share their edge curves exactly. The result is written as a G+Smo multipatch (`quad.xml`). The options above apply, plus:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -70,7 +70,8 @@ With `--patch` the program reads a single region, either filled black or drawn a
 | `-r, --region` | auto | Region drawn as `auto`, `fill` or `outline` |
 | `-a, --corner-angle` | 30 | Min turning angle of a corner in degrees |
 | `-w, --corner-window` | 8 | Corner detection window in boundary points |
-| `--barrier` | off | Optimize the interior with `gsBarrierPatch` |
+| `--barrier` | off | Optimize patch interiors with `gsBarrierPatch` (interfaces fixed) |
+| `-z, --patch-size` | 0 | Target patch size in pixels; 0: as few patches as the corners allow |
 
 ## Tests
 
@@ -87,6 +88,7 @@ The wrapper `.claude/skills/pixel-to-curves/pixel-to-curves.sh <image> [output.x
 ├── CMakeLists.txt     # Build configuration
 ├── data/              # Sample images
 ├── external/stb/      # stb_image.h (image loading)
+├── external/CDT/      # CDT (constrained Delaunay triangulation)
 ├── src/               # Library p2s and the executable
 │   ├── main.cpp       # Command line interface
 │   ├── image.*        # Load and binarize the image
@@ -94,7 +96,9 @@ The wrapper `.claude/skills/pixel-to-curves/pixel-to-curves.sh <image> [output.x
 │   ├── trace.*        # Order the pixels into a polyline
 │   ├── boundary.*     # Region boundary and corner detection
 │   ├── fit.*          # Adaptive B-spline fit
-│   └── multipatch.*   # Coons patch from four boundary curves
+│   ├── triangulate.*  # Constrained Delaunay triangulation (CDT wrapper)
+│   ├── quadlayout.*   # Triangles to a conforming quad layout
+│   └── multipatch.*   # Coons patches from boundary and layout curves
 └── tests/             # One test per module (CTest)
 ```
 
