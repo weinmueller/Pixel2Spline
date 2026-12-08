@@ -1,5 +1,7 @@
+#include "boundary.h"
 #include "fit.h"
 #include "image.h"
+#include "multipatch.h"
 #include "skeleton.h"
 #include "trace.h"
 
@@ -7,17 +9,37 @@
 
 #include <algorithm>
 #include <exception>
+#include <stdexcept>
 
 using namespace gismo;
 
+namespace
+{
+
+std::string xmlName(const std::string & output)
+{
+    return output + (util::ends_with(output, ".xml") ? "" : ".xml");
+}
+
+p2s::RegionInput parseInput(const std::string & s)
+{
+    if (s == "auto")    return p2s::RegionInput::Auto;
+    if (s == "fill")    return p2s::RegionInput::Fill;
+    if (s == "outline") return p2s::RegionInput::Outline;
+    throw std::runtime_error("unknown --input '" + s + "' (auto, fill, outline)");
+}
+
+} // namespace
+
 int main(int argc, char * argv[])
 {
-    std::string input, output = "curve";
-    index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10;
-    real_t tol = 1.0;
-    bool normalize = false;
+    std::string input, output = "curve", inputMode = "auto";
+    index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 8;
+    real_t tol = 1.0, cornerAngle = 30;
+    bool normalize = false, patch = false, barrier = false;
 
-    gsCmdLine cmd("Fits a B-spline curve to the black curve in an image and writes G+Smo XML.");
+    gsCmdLine cmd("Fits a B-spline curve to the black curve in an image, or (--patch) a B-spline patch "
+                  "to the black region, and writes G+Smo XML.");
     cmd.addString("i", "input", "Input image (PNG, JPG, BMP, ...)", input);
     cmd.addString("o", "output", "Output file (.xml is appended)", output);
     cmd.addInt("d", "degree", "Spline degree", degree);
@@ -26,6 +48,11 @@ int main(int argc, char * argv[])
     cmd.addInt("b", "threshold", "Grey value below which a pixel is black (0-255)", threshold);
     cmd.addInt("s", "spur", "Max length of skeleton side branches to prune (pixels)", spur);
     cmd.addSwitch("n", "normalize", "Scale coordinates by 1/max(width, height)", normalize);
+    cmd.addSwitch("p", "patch", "Build a planar patch of the region instead of fitting a curve", patch);
+    cmd.addString("r", "region", "Patch mode: region drawn as auto, fill or outline", inputMode);
+    cmd.addReal("a", "corner-angle", "Patch mode: min turning angle of a corner (degrees)", cornerAngle);
+    cmd.addInt("w", "corner-window", "Patch mode: corner detection window (boundary points)", cornerWindow);
+    cmd.addSwitch("barrier", "Patch mode: optimize the interior with gsBarrierPatch", barrier);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
     if (input.empty())
@@ -37,18 +64,45 @@ int main(int argc, char * argv[])
     try
     {
         p2s::BinaryImage img = p2s::loadBinaryImage(input, static_cast<int>(threshold));
-        p2s::skeletonize(img, static_cast<int>(spur));
-        const p2s::Polyline line = p2s::traceSkeleton(img);
+        const real_t scale = normalize ? real_t(1) / std::max(img.width, img.height) : real_t(1);
 
         p2s::FitOptions opt;
         opt.degree  = static_cast<int>(degree);
         opt.tol     = tol;
         opt.maxCtrl = static_cast<int>(maxCtrl);
+
+        if (patch)
+        {
+            const p2s::Boundary bnd = p2s::extractBoundary(img, parseInput(inputMode), static_cast<int>(spur));
+            const std::vector<int> corners =
+                p2s::detectCorners(bnd.loop, cornerAngle, static_cast<int>(cornerWindow));
+
+            p2s::PatchOptions popt;
+            popt.fit     = opt;
+            popt.barrier = barrier;
+            p2s::PatchResult res = p2s::buildSinglePatch(p2s::splitAtCorners(bnd.loop, corners), popt);
+            for (size_t k = 0; k < res.mp.nPatches(); ++k)
+                res.mp.patch(k).coefs() *= scale;
+            gsWrite(res.mp, output);
+
+            gsInfo << "image       : " << input << " (" << img.width << " x " << img.height << ")\n"
+                   << "region      : " << (bnd.mode == p2s::RegionInput::Fill ? "filled" : "outline")
+                   << ", " << bnd.loop.pts.size() << " boundary points, " << corners.size() << " corners\n"
+                   << "patches     : " << res.mp.nPatches()
+                   << (res.barrierApplied ? " (barrier optimized)" : " (Coons)") << "\n"
+                   << "side errors : " << res.sideMaxErr[0] << ", " << res.sideMaxErr[1] << ", "
+                   << res.sideMaxErr[2] << ", " << res.sideMaxErr[3] << " px (S, E, N, W)\n"
+                   << "min det J   : " << res.minDetJ << "\n"
+                   << "output      : " << xmlName(output) << "\n";
+            if (res.minDetJ <= 0)
+                gsWarn << "Patch is singular or folded (det J <= 0); try --barrier.\n";
+            return 0;
+        }
+
+        p2s::skeletonize(img, static_cast<int>(spur));
+        const p2s::Polyline line = p2s::traceSkeleton(img);
         p2s::FitResult res = p2s::fitCurve(line, opt);
-
-        if (normalize)
-            res.curve.coefs() /= static_cast<real_t>(std::max(img.width, img.height));
-
+        res.curve.coefs() *= scale;
         gsWrite(res.curve, output);
 
         gsInfo << "image       : " << input << " (" << img.width << " x " << img.height << ")\n"
@@ -57,7 +111,7 @@ int main(int argc, char * argv[])
                << "ctrl points : " << res.curve.coefs().rows() << "\n"
                << "max error   : " << res.maxErr << " px\n"
                << "mean error  : " << res.meanErr << " px\n"
-               << "output      : " << output << (util::ends_with(output, ".xml") ? "" : ".xml") << "\n";
+               << "output      : " << xmlName(output) << "\n";
         if (!res.converged)
             gsWarn << "Tolerance " << tol << " not reached; raise --max-ctrl or --tol.\n";
     }

@@ -50,6 +50,20 @@ gsBSpline<> leastSquares(const gsMatrix<> & u, const gsMatrix<> & Q, const gsKno
     return f.curve();
 }
 
+// Open curve whose first and last control points are the first and last data points.
+gsBSpline<> leastSquaresFixedEnds(const gsMatrix<> & u, const gsMatrix<> & Q, const gsKnotVector<> & kv)
+{
+    const gsBSplineBasis<> basis(kv);
+    const index_t nb = basis.size(), n = Q.cols();
+    const gsMatrix<> A = basis.collocationMatrix(u).toDense();
+    gsMatrix<> coefs(nb, 2);
+    coefs.row(0)      = Q.col(0).transpose();
+    coefs.row(nb - 1) = Q.col(n - 1).transpose();
+    const gsMatrix<> rhs = Q.transpose() - A.col(0) * coefs.row(0) - A.col(nb - 1) * coefs.row(nb - 1);
+    coefs.middleRows(1, nb - 2) = A.middleCols(1, nb - 2).colPivHouseholderQr().solve(rhs);
+    return gsBSpline<>(basis, give(coefs));
+}
+
 gsVector<> distances(const gsBSpline<> & c, const gsMatrix<> & u, const gsMatrix<> & Q)
 {
     gsMatrix<> v;
@@ -82,6 +96,31 @@ void correctParams(const gsBSpline<> & c, const gsMatrix<> & Q, gsMatrix<> & u, 
     }
 }
 
+// Fit with parameter correction for a fixed knot vector; fills curve and errors of res.
+void fitWithKnots(const gsMatrix<> & Q, gsMatrix<> & u, const gsKnotVector<> & kv, bool closed,
+                  const FitOptions & opt, FitResult & res, gsVector<> & err)
+{
+    const bool fixed = opt.fixEnds && !closed;
+    for (int k = 0; k <= opt.paramIter; ++k)
+    {
+        res.curve = fixed ? leastSquaresFixedEnds(u, Q, kv) : leastSquares(u, Q, kv, closed);
+        if (k < opt.paramIter) correctParams(res.curve, Q, u, closed);
+    }
+    err = distances(res.curve, u, Q);
+    res.maxErr  = err.maxCoeff();
+    res.meanErr = err.mean();
+    res.converged = res.maxErr <= opt.tol;
+}
+
+gsMatrix<> toMatrix(const Polyline & line)
+{
+    const index_t n = static_cast<index_t>(line.pts.size());
+    gsMatrix<> Q(2, n);
+    for (index_t j = 0; j < n; ++j)
+        Q.col(j) << line.pts[j][0], line.pts[j][1];
+    return Q;
+}
+
 // Clamps a closed curve with periodic ghost knots to an open knot vector on [0,1].
 gsBSpline<> clampClosed(const gsBSpline<> & c, int p)
 {
@@ -103,11 +142,8 @@ FitResult fitCurve(const Polyline & line, const FitOptions & opt)
 {
     const int p = opt.degree;
     const bool closed = line.closed;
-    const index_t n = static_cast<index_t>(line.pts.size());
-
-    gsMatrix<> Q(2, n);
-    for (index_t j = 0; j < n; ++j)
-        Q.col(j) << line.pts[j][0], line.pts[j][1];
+    const gsMatrix<> Q = toMatrix(line);
+    const index_t n = Q.cols();
 
     const int m0 = std::max(opt.initSpans, closed ? p + 1 : 1);
     std::vector<real_t> br(m0 + 1);
@@ -117,21 +153,10 @@ FitResult fitCurve(const Polyline & line, const FitOptions & opt)
     gsMatrix<> u = chordParams(Q, closed);
     while (true)
     {
-        const gsKnotVector<> kv = makeKnots(br, p, closed);
-        for (int k = 0; k <= opt.paramIter; ++k)
-        {
-            res.curve = leastSquares(u, Q, kv, closed);
-            if (k < opt.paramIter) correctParams(res.curve, Q, u, closed);
-        }
-
-        const gsVector<> err = distances(res.curve, u, Q);
-        res.maxErr  = err.maxCoeff();
-        res.meanErr = err.mean();
-        if (res.maxErr <= opt.tol)
-        {
-            res.converged = true;
+        gsVector<> err;
+        fitWithKnots(Q, u, makeKnots(br, p, closed), closed, opt, res, err);
+        if (res.converged)
             break;
-        }
 
         // Split the worst spans that still hold enough points, within the control-point budget.
         const int m = static_cast<int>(br.size()) - 1;
@@ -163,6 +188,30 @@ FitResult fitCurve(const Polyline & line, const FitOptions & opt)
     if (closed)
         res.curve = clampClosed(res.curve, p);
     return res;
+}
+
+FitResult fitCurveWithKnots(const Polyline & line, const gsKnotVector<> & kv, const FitOptions & opt)
+{
+    const gsMatrix<> Q = toMatrix(line);
+    gsMatrix<> u = chordParams(Q, false);
+    FitResult res;
+    gsVector<> err;
+    fitWithKnots(Q, u, kv, false, opt, res, err);
+    return res;
+}
+
+gsKnotVector<> mergeKnots(const gsKnotVector<> & a, const gsKnotVector<> & b)
+{
+    std::vector<real_t> br = a.unique();
+    const std::vector<real_t> bu = b.unique();
+    br.insert(br.end(), bu.begin(), bu.end());
+    std::sort(br.begin(), br.end());
+    std::vector<real_t> out;
+    for (real_t t : br)
+        if (out.empty() || t - out.back() > 1e-3)
+            out.push_back(t);
+    out.back() = 1; // keep the end knot exact after merging
+    return makeKnots(out, a.degree(), false);
 }
 
 } // namespace p2s
