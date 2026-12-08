@@ -2,7 +2,7 @@
  
 ## Overview
  
-Pixel2Spline aims to turn black-and-white images into 2D spline multipatch geometries: boundary detection, spline approximation, multipatch construction. It is written in C++, built with CMake (3.16 or newer) and uses G+Smo as an external library. Implemented so far: fitting one black curve in an image with a B-spline (`pixel2spline`) and one Coons patch for a region with four corners (`pixel2spline --patch`); multipatch decomposition is not implemented yet.
+Pixel2Spline aims to turn black-and-white images into 2D spline multipatch geometries: boundary detection, spline approximation, multipatch construction. It is written in C++, built with CMake (3.16 or newer) and uses G+Smo as an external library. Implemented so far: fitting one black curve in an image with a B-spline (`pixel2spline`) and a conforming Coons multipatch for a simply connected region (`pixel2spline --patch`).
  
 ## Build and test
  
@@ -26,6 +26,7 @@ ctest --test-dir build --output-on-failure
 | `src/` | C++ sources, built as library `p2s` |
 | `tests/` | Module tests |
 | `external/stb/` | Vendored `stb_image.h` (v2.34) |
+| `external/CDT/` | Vendored CDT 2.1.0 (constrained Delaunay, MPL-2.0) |
 | `data/` | Sample images |
 | `CMakeLists.txt` | Build configuration |
 | `.claude/knowledges/` | Background on algorithms; code comments stay short |

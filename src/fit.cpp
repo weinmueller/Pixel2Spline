@@ -145,7 +145,8 @@ FitResult fitCurve(const Polyline & line, const FitOptions & opt)
     const gsMatrix<> Q = toMatrix(line);
     const index_t n = Q.cols();
 
-    const int m0 = std::max(opt.initSpans, closed ? p + 1 : 1);
+    int m0 = std::max(opt.initSpans, closed ? p + 1 : 1);
+    while (!closed && m0 > 1 && n < 2 * (m0 + p)) --m0; // short pieces: fewer spans
     std::vector<real_t> br(m0 + 1);
     for (int i = 0; i <= m0; ++i) br[i] = real_t(i) / m0;
 

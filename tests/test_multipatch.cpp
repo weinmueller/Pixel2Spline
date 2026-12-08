@@ -10,6 +10,39 @@ using namespace gismo;
 using p2s::test::blank;
 using p2s::test::fillRect;
 
+namespace
+{
+
+// Both sides of every interface describe the same curve (same or opposite direction).
+void checkConforming(const gsMultiPatch<> & mp)
+{
+    gsMatrix<> t(1, 11), tr(1, 11), a, b, br;
+    for (index_t i = 0; i < 11; ++i) { t(0, i) = i / 10.0; tr(0, i) = 1 - i / 10.0; }
+    for (auto it = mp.iBegin(); it != mp.iEnd(); ++it)
+    {
+        const auto ca = mp.patch(it->first().patch).boundary(it->first().side());
+        const auto cb = mp.patch(it->second().patch).boundary(it->second().side());
+        ca->eval_into(t, a);
+        cb->eval_into(t, b);
+        cb->eval_into(tr, br);
+        CHECK_NEAR(std::min((a - b).colwise().norm().maxCoeff(), (a - br).colwise().norm().maxCoeff()), 0.0, 1e-8);
+    }
+}
+
+p2s::PatchResult regionToPatches(const p2s::BinaryImage & img, size_t expectCorners, double patchSize, bool barrier)
+{
+    const p2s::Boundary b = p2s::extractBoundary(img, p2s::RegionInput::Fill, 10);
+    const std::vector<int> corners = p2s::detectCorners(b.loop, 30, 8);
+    CHECK(corners.size() == expectCorners);
+    p2s::LayoutOptions lopt;
+    lopt.patchSize = patchSize;
+    p2s::PatchOptions popt;
+    popt.barrier = barrier;
+    return p2s::buildMultiPatch(b.loop, p2s::buildQuadLayout(b.loop, corners, lopt), popt);
+}
+
+} // namespace
+
 int main()
 {
     // Filled square, corner pixel centres (40.5|30.5) .. (159.5|129.5), y up.
@@ -51,6 +84,37 @@ int main()
 
     // Not four corners.
     CHECK_THROWS(p2s::buildSinglePatch(std::vector<p2s::Polyline>(sides.begin(), sides.begin() + 3), opt));
+
+    // L-shape: 2 conforming patches with one interface.
+    p2s::BinaryImage limg = blank(240, 240);
+    fillRect(limg, 20, 20, 120, 220);
+    fillRect(limg, 120, 120, 220, 220);
+    const p2s::PatchResult l = regionToPatches(limg, 6, 0, false);
+    CHECK(l.mp.nPatches() == 2);
+    CHECK(l.mp.nInterfaces() == 1);
+    CHECK(l.mp.nBoundary() == 6);
+    CHECK(l.minDetJ > 0);
+    for (double e : l.sideMaxErr)
+        CHECK(e <= 1.0);
+    checkConforming(l.mp);
+
+    // Pentagon image: 5 patches around inner vertices, valid also after barrier optimization.
+    const p2s::BinaryImage pimg = p2s::loadBinaryImage(P2S_DATA_DIR "/pentagon.png");
+    for (bool barrier : {false, true})
+    {
+        const p2s::PatchResult pr = regionToPatches(pimg, 5, 0, barrier);
+        CHECK(pr.mp.nPatches() == 5);
+        CHECK(pr.mp.nBoundary() + 2 * pr.mp.nInterfaces() == 4 * 5);
+        CHECK(pr.minDetJ > 0);
+        CHECK(pr.barrierApplied == barrier);
+        checkConforming(pr.mp);
+    }
+
+    // With a patch size: more patches, still conforming.
+    const p2s::PatchResult pz = regionToPatches(pimg, 5, 80, false);
+    CHECK(pz.mp.nPatches() >= 5);
+    CHECK(pz.minDetJ > 0);
+    checkConforming(pz.mp);
 
     return TEST_RESULT();
 }

@@ -35,7 +35,7 @@ int main(int argc, char * argv[])
 {
     std::string input, output = "curve", inputMode = "auto";
     index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 8;
-    real_t tol = 1.0, cornerAngle = 30;
+    real_t tol = 1.0, cornerAngle = 30, patchSize = 0;
     bool normalize = false, patch = false, barrier = false;
 
     gsCmdLine cmd("Fits a B-spline curve to the black curve in an image, or (--patch) a B-spline patch "
@@ -53,6 +53,7 @@ int main(int argc, char * argv[])
     cmd.addReal("a", "corner-angle", "Patch mode: min turning angle of a corner (degrees)", cornerAngle);
     cmd.addInt("w", "corner-window", "Patch mode: corner detection window (boundary points)", cornerWindow);
     cmd.addSwitch("barrier", "Patch mode: optimize the interior with gsBarrierPatch", barrier);
+    cmd.addReal("z", "patch-size", "Patch mode, not 4 corners: target patch size in pixels (0: corners only)", patchSize);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
     if (input.empty())
@@ -80,7 +81,19 @@ int main(int argc, char * argv[])
             p2s::PatchOptions popt;
             popt.fit     = opt;
             popt.barrier = barrier;
-            p2s::PatchResult res = p2s::buildSinglePatch(p2s::splitAtCorners(bnd.loop, corners), popt);
+            p2s::PatchResult res;
+            if (corners.size() == 4 && patchSize <= 0)
+                res = p2s::buildSinglePatch(p2s::splitAtCorners(bnd.loop, corners), popt);
+            else
+            {
+                p2s::LayoutOptions lopt;
+                lopt.patchSize = patchSize;
+                const p2s::QuadLayout layout = p2s::buildQuadLayout(bnd.loop, corners, lopt);
+                gsInfo << "layout      : " << layout.triangles << " triangles, " << layout.paired
+                       << " pairs -> " << layout.quads.size() << " quads\n";
+                res = p2s::buildMultiPatch(bnd.loop, layout, popt);
+            }
+            const double maxErr = *std::max_element(res.sideMaxErr.begin(), res.sideMaxErr.end());
             for (size_t k = 0; k < res.mp.nPatches(); ++k)
                 res.mp.patch(k).coefs() *= scale;
             gsWrite(res.mp, output);
@@ -90,8 +103,7 @@ int main(int argc, char * argv[])
                    << ", " << bnd.loop.pts.size() << " boundary points, " << corners.size() << " corners\n"
                    << "patches     : " << res.mp.nPatches()
                    << (res.barrierApplied ? " (barrier optimized)" : " (Coons)") << "\n"
-                   << "side errors : " << res.sideMaxErr[0] << ", " << res.sideMaxErr[1] << ", "
-                   << res.sideMaxErr[2] << ", " << res.sideMaxErr[3] << " px (S, E, N, W)\n"
+                   << "max error   : " << maxErr << " px (boundary)\n"
                    << "min det J   : " << res.minDetJ << "\n"
                    << "output      : " << xmlName(output) << "\n";
             if (res.minDetJ <= 0)

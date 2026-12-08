@@ -37,10 +37,31 @@ Background for `pixel2spline --patch`. Plan: `plans/002-pipeline-modules.md`. Cu
 ## Patch
 
 - `gsCoonsPatch` expects the boundary multipatch in the order west, east, south, north.
-- `--barrier`: `gsBarrierPatch<2>(mp, false)` optimizes interior control points. `computeTopology()` must run before; without topology the boundary is not fixed and the result folds.
+- `--barrier`: `gsBarrierPatch` optimizes interior control points (see below). `computeTopology()` must run before; without topology the boundary is not fixed and the result folds.
 - Quality: minimum Jacobian determinant on a 10 × 10 grid; ≤ 0 → warning.
+
+## Multipatch layout (not 4 corners, or `--patch-size`)
+
+Plan: `plans/003-triangulation-multipatch.md`. Files: `src/triangulate.*` (CDT wrapper), `src/quadlayout.*`, `buildMultiPatch` in `src/multipatch.cpp`.
+
+1. **Boundary vertices**: corners; with `--patch-size h` each side split into `round(len/h)` equal arc-length pieces; pieces deviating from their chord by more than 0.2 × chord are halved recursively (curved sides).
+2. **Steiner points** (only with `h > 0`): grid of spacing `h` inside the loop, at least `0.6 h` from it.
+3. **Triangulation**: constrained Delaunay (vendored CDT 2.1.0, `external/CDT/`), outer triangles erased. G+Smo has no usable alternative (`gsSurfMeshTopology::triangulate` fans faces; `gsPlanarDomain::toMesh` is a partly disabled scan-line mesher).
+4. **Pairing**: greedy by quad quality (worst corner angle deviation from 90°; non-convex quads rejected).
+5. **Conforming split**: all edges of unpaired triangles are marked; marks propagate to the opposite edge of every quad until stable. Triangle → 3 quads (centroid + edge midpoints), quad → 2 or 4 quads. Boundary midpoints lie on the loop (half arc length).
+6. **Smoothing**: Jacobi-Laplace on interior vertices; an iteration that makes any quad's area ≤ 0 is reverted.
+7. **Curves**: edges opposite in a quad form classes (union-find); one knot vector per class = merge of the adaptive fits of its boundary edges, made **symmetric** (mirrored breakpoints), so reversing an edge keeps its knot vector. Boundary edges are refitted on it with fixed ends, interior edges are straight lines (control points at Greville abscissae).
+8. **Patches**: one `gsCoonsPatch` per quad (west `v0→v3`, east `v1→v2`, south `v0→v1`, north `v3→v2`); shared edges use the same curve, so neighbours conform exactly.
+
+Pentagon, no patch size: 3 triangles, 1 pair → 5 quads. With a patch size close to the region size, the pentagon gets 5 quads around the centre.
+
+## Barrier optimization
+
+`gsBarrierPatch<2>(mp, true)` (patch-wise, interfaces fixed). The global mode (`false`, free interfaces) mismatches interfaces between differently oriented sides (e.g. `east ↔ south`) in G+Smo (also in `as_parameterization_example --free`): two unit squares drop from det J = 1 to 0.28, real layouts diverge (det J ≈ −1e21).
 
 ## Limitations
 
-- Exactly four corners, simply connected regions; decomposition: plan 003.
+- Simply connected regions with ≥ 3 corners; smooth regions without corners are rejected.
+- Straight interior edges next to concave curved boundary edges can fold a patch (e.g. `curved_region.png` with `--patch-size 80`); patch-wise barrier cannot fix it because interfaces stay fixed.
+- Leftover triangles cascade splits through quad strips: more patches than necessary.
 - Fill/outline detection uses fixed thresholds.
