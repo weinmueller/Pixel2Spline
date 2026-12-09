@@ -134,6 +134,27 @@ int main()
         checkLayout(la);
     }
 
+    // A detected corner below 180 degrees may stay a single-quad corner, even above the threshold:
+    // V (155 degrees, between short edges) ends in one quad, the same layout as without the rule.
+    {
+        const double dx = 20 * std::cos(12.5 * M_PI / 180), dy = 20 * std::sin(12.5 * M_PI / 180);
+        std::vector<int> cc;
+        const p2s::Polyline cl7 = samplePolygon(
+            {{{0, 0}}, {{100, 0}}, {{100, 110}}, {{50 + dx, 150 - dy}}, {{50, 150}}, {{50 - dx, 150 - dy}}, {{0, 110}}}, cc);
+        CHECK(p2s::boundaryAngle(cl7, cc[4], 8) > 150);
+        p2s::LayoutOptions off;
+        off.maxBoundaryAngle = 1e9;
+        const p2s::QuadLayout on7 = p2s::buildQuadLayout(cl7, cc, p2s::LayoutOptions());
+        const p2s::QuadLayout off7 = p2s::buildQuadLayout(cl7, cc, off);
+        int atV = 0;
+        for (const auto & q : on7.quads)
+            for (int v : q) atV += on7.verts[v].loopIndex == cc[4];
+        CHECK(atV == 1);
+        CHECK(on7.quads.size() == off7.quads.size());
+        CHECK(on7.verts.size() == off7.verts.size());
+        checkLayout(on7);
+    }
+
     // loopPiece wraps around the end of the loop.
     const p2s::Polyline piece = p2s::loopPiece(pl, static_cast<int>(pl.pts.size()) - 2, 1);
     CHECK(piece.pts.size() == 4);

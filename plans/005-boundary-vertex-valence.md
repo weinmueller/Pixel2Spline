@@ -36,6 +36,14 @@ Goal: every boundary vertex whose interior tangent angle exceeds a threshold `ma
 - Step 5: `LayoutOptions::angleWindow` is set from `--corner-window`.
 - Step 6: the planned synthetic region (rectangle with a concave arc side) did not trigger the defect without the rule, so it would not test it. Replaced by two arc-sided triangles that do (1 and 2 degenerate vertices with the rule disabled, 0 with it).
 
+## Review fixes (PR #6, user-selected)
+- Detected corners count as steep only above `max(maxBoundaryAngle, 180°)`; before, `--corner-angle` < 30 or `--max-boundary-angle` < 150 forced extra patches or errors at valid corners. Test: 155° corner stays a single-quad corner (fails with the old rule).
+- Inward points are also checked against the chord polygon given to CDT (inside, ≥ 0.25 d from chords) and against other inward points (≥ 0.5 × smaller offset); otherwise skipped and reported.
+- Inward direction uses the tangent over `angleWindow` instead of the direct neighbours (pixel staircases skewed it by up to ≈ 22°), as the risk table planned.
+- Error message also suggests `--max-boundary-angle`.
+- Not changed (judged minor): linear `isBoundaryEdge` scans in pairing (only reached at steep boundary vertices), no validation of `window` in `boundaryAngle`.
+- All sample results unchanged; `ctest` 6/6; no `-Wall -Wextra` warnings in `src/`, `tests/`.
+
 ## Results
 | Layout | Patches before → after | min det J (Coons) before → after | min scaled J before → after |
 |---|---|---|---|

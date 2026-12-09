@@ -14,7 +14,7 @@ struct LayoutOptions
     double patchSize  = 0;   ///< target edge length in pixels; 0: corners only, no Steiner points
     double maxSagitta = 0.2; ///< split a boundary piece deviating more than this times its chord
     int    smoothIter = 10;  ///< Laplacian smoothing rounds for interior vertices
-    double maxBoundaryAngle = 150; ///< boundary vertices with a larger interior angle (degrees) need >= 2 quads
+    double maxBoundaryAngle = 150; ///< non-corner boundary vertices with a larger interior angle (degrees) need >= 2 quads
     int    angleWindow = 8;  ///< loop points on each side for the boundary angle
 };
 
@@ -39,7 +39,8 @@ struct QuadLayout
 /// Triangulates the region (corners, side subdivisions, Steiner points), pairs triangles into
 /// quads, splits the remaining triangles into 3 quads (and neighbouring quads conformingly)
 /// and smooths interior vertices. Needs at least 3 corners. Every boundary vertex with an interior
-/// angle above opt.maxBoundaryAngle is covered by at least two quads; throws if that fails.
+/// angle above opt.maxBoundaryAngle (corners: above max(opt.maxBoundaryAngle, 180)) is covered by at
+/// least two quads; throws if that fails.
 QuadLayout buildQuadLayout(const Polyline & loop, const std::vector<int> & corners, const LayoutOptions & opt);
 
 /// Interior angle (degrees) of the counter-clockwise loop at index i, from the chords to the points
