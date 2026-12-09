@@ -116,5 +116,15 @@ int main()
     CHECK(pz.minDetJ > 0);
     checkConforming(pz.mp);
 
+    // Curved non-convex region: smooth boundary vertices must not become degenerate patch
+    // corners (folded before plan 005 with patch size 80).
+    const p2s::BinaryImage cimg = p2s::loadBinaryImage(P2S_DATA_DIR "/curved_region.png");
+    for (double z : {0.0, 80.0})
+    {
+        const p2s::PatchResult cr = regionToPatches(cimg, 3, z, false);
+        CHECK(cr.minDetJ > 0);
+        checkConforming(cr.mp);
+    }
+
     return TEST_RESULT();
 }

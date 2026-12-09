@@ -35,7 +35,7 @@ int main(int argc, char * argv[])
 {
     std::string input, output = "curve", inputMode = "auto";
     index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 8;
-    real_t tol = 1.0, cornerAngle = 30, patchSize = 0;
+    real_t tol = 1.0, cornerAngle = 30, patchSize = 0, maxBoundaryAngle = 150;
     bool normalize = false, patch = false, barrier = false;
 
     gsCmdLine cmd("Fits a B-spline curve to the black curve in an image, or (--patch) a B-spline patch "
@@ -53,6 +53,7 @@ int main(int argc, char * argv[])
     cmd.addReal("a", "corner-angle", "Patch mode: min turning angle of a corner (degrees)", cornerAngle);
     cmd.addInt("w", "corner-window", "Patch mode: corner detection window (boundary points)", cornerWindow);
     cmd.addSwitch("barrier", "Patch mode: optimize the interior with gsBarrierPatch", barrier);
+    cmd.addReal("", "max-boundary-angle", "Patch mode, not 4 corners: boundary points with a larger interior angle (degrees) get >= 2 patches", maxBoundaryAngle);
     cmd.addReal("z", "patch-size", "Patch mode, not 4 corners: target patch size in pixels (0: corners only)", patchSize);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
@@ -88,6 +89,8 @@ int main(int argc, char * argv[])
             {
                 p2s::LayoutOptions lopt;
                 lopt.patchSize = patchSize;
+                lopt.maxBoundaryAngle = maxBoundaryAngle;
+                lopt.angleWindow = static_cast<int>(cornerWindow);
                 const p2s::QuadLayout layout = p2s::buildQuadLayout(bnd.loop, corners, lopt);
                 gsInfo << "layout      : " << layout.triangles << " triangles, " << layout.paired
                        << " pairs -> " << layout.quads.size() << " quads\n";
