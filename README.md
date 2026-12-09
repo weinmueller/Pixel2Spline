@@ -72,6 +72,7 @@ With `--patch` the program reads a single region, either filled black or drawn a
 | `-w, --corner-window` | 8 | Corner detection window in boundary points |
 | `--barrier` | off | Optimize patch interiors with `gsBarrierPatch` (interfaces fixed) |
 | `-z, --patch-size` | 0 | Target patch size in pixels; 0: as few patches as the corners allow |
+| `--max-boundary-angle` | 150 | Boundary points with a larger interior angle (degrees) are shared by at least two patches, so no patch corner degenerates on a smooth boundary |
 
 ## Tests
 

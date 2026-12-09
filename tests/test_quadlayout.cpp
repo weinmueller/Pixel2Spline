@@ -52,6 +52,18 @@ void checkLayout(const p2s::QuadLayout & L)
     CHECK(nBoundary == static_cast<int>(L.boundary.size()));
 }
 
+// Boundary vertices with an interior angle above the threshold that lie in fewer than two quads.
+int steepSingles(const p2s::Polyline & loop, const p2s::QuadLayout & L, const p2s::LayoutOptions & opt)
+{
+    std::map<int, int> count;
+    for (const auto & q : L.quads)
+        for (int v : q) ++count[v];
+    int n = 0;
+    for (int v : L.boundary)
+        n += count[v] < 2 && p2s::boundaryAngle(loop, L.verts[v].loopIndex, opt.angleWindow) > opt.maxBoundaryAngle;
+    return n;
+}
+
 } // namespace
 
 int main()
@@ -84,6 +96,43 @@ int main()
     const p2s::QuadLayout lz = p2s::buildQuadLayout(pl, cp, opt);
     CHECK(lz.triangles > 3);
     checkLayout(lz);
+
+    // Boundary angle: 90 at convex corners, 270 at the reflex corner, 180 on straight sides.
+    CHECK_NEAR(p2s::boundaryAngle(l, cl[1], 8), 90.0, 1e-9);
+    CHECK_NEAR(p2s::boundaryAngle(l, cl[3], 8), 270.0, 1e-9);
+    CHECK_NEAR(p2s::boundaryAngle(l, cl[0] + 50, 8), 180.0, 1e-9);
+
+    // Triangles with circular-arc sides: arc subdivision vertices (angle about 180) must lie in at
+    // least two quads, otherwise their patch corner degenerates. Without the rule, the first case
+    // is a single quad with a smooth vertex as fourth corner, the second has two such vertices.
+    struct Side { p2s::Point2 a, b; double bulge; }; // bulge > 0: outward (right of a -> b)
+    const auto arcLoop = [](const std::vector<Side> & sides, std::vector<int> & corners) {
+        p2s::Polyline loop;
+        loop.closed = true;
+        for (const Side & s : sides)
+        {
+            corners.push_back(static_cast<int>(loop.pts.size()));
+            const double dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], len = std::hypot(dx, dy);
+            for (int k = 0; k < 300; ++k)
+            {
+                const double t = k / 300.0, h = s.bulge * std::sin(M_PI * t);
+                loop.pts.push_back({s.a[0] + t * dx + h * dy / len, s.a[1] + t * dy - h * dx / len});
+            }
+        }
+        return loop;
+    };
+    for (const auto & [sides, z] : std::vector<std::pair<std::vector<Side>, double>>{
+             {{{{0, 0}, {300, 0}, 0}, {{300, 0}, {150, 200}, 0}, {{150, 200}, {0, 0}, 60}}, 0},
+             {{{{0, 0}, {300, 0}, 50}, {{300, 0}, {150, 200}, 0}, {{150, 200}, {0, 0}, -30}}, 80}})
+    {
+        std::vector<int> ca;
+        const p2s::Polyline al = arcLoop(sides, ca);
+        p2s::LayoutOptions ao;
+        ao.patchSize = z;
+        const p2s::QuadLayout la = p2s::buildQuadLayout(al, ca, ao);
+        CHECK(steepSingles(al, la, ao) == 0);
+        checkLayout(la);
+    }
 
     // loopPiece wraps around the end of the loop.
     const p2s::Polyline piece = p2s::loopPiece(pl, static_cast<int>(pl.pts.size()) - 2, 1);
