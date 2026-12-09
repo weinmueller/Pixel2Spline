@@ -1,6 +1,6 @@
 # 000 – Initial Claude Code setup
 
-**Status:** In progress
+**Status:** Done
 
 ## Context
 The repository had no `CLAUDE.md`, `.claude/` or `plans/`. Goal: install the meta setup (rules, `create-artifact` skill, plans). Non-goals: changes to source code or build configuration.
@@ -21,8 +21,8 @@ The repository had no `CLAUDE.md`, `.claude/` or `plans/`. Goal: install the met
 - [x] `CLAUDE.md` is under 150 lines
 - [x] All referenced paths exist (`.claude/agents/` is created with the first agent)
 - [x] Frontmatter is valid
-- [ ] Build commands run successfully
+- [x] Build commands run successfully (verified 2026-12-09: build, both examples, ctest 6/6)
 
 ## Open points
-- Verify the build commands.
-- No test or lint commands exist yet.
+- Resolved: build commands verified.
+- Tests exist (CTest, plan 002); lint still TODO in `CLAUDE.md`.
