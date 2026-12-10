@@ -155,6 +155,45 @@ int main()
         checkLayout(on7);
     }
 
+    // Long side ending in a tight hook (radius 3, 120 degrees): the sagitta rule misses it, the edge
+    // turn rule adds a boundary vertex near the hook.
+    {
+        p2s::Polyline hl;
+        hl.closed = true;
+        std::vector<int> ch = {0};
+        for (int k = 0; k < 100; ++k) hl.pts.push_back({double(k), 0});
+        for (int k = 0; k <= 6; ++k)
+        {
+            const double t = -M_PI / 2 + k * (2 * M_PI / 3) / 6;
+            hl.pts.push_back({100 + 3 * std::cos(t), 3 + 3 * std::sin(t)});
+        }
+        const p2s::Point2 h = hl.pts.back();
+        for (int k = 1; k <= 4; ++k) hl.pts.push_back({h[0] - 0.5 * k, h[1] + 0.866 * k});
+        ch.push_back(static_cast<int>(hl.pts.size()) - 1);
+        const p2s::Point2 e = hl.pts.back();
+        const int n1 = static_cast<int>(std::ceil(std::hypot(e[0], 60 - e[1])));
+        for (int k = 1; k <= n1; ++k) hl.pts.push_back({e[0] * (1 - double(k) / n1), e[1] + (60 - e[1]) * k / n1});
+        ch.push_back(static_cast<int>(hl.pts.size()) - 1);
+        for (int k = 1; k < 60; ++k) hl.pts.push_back({0, 60.0 - k});
+
+        const auto nearHook = [&](const p2s::QuadLayout & L) {
+            int n = 0;
+            for (int v : L.boundary)
+            {
+                const int i = L.verts[v].loopIndex;
+                n += i > 60 && i < ch[1];
+            }
+            return n;
+        };
+        p2s::LayoutOptions ho;
+        p2s::LayoutOptions hoff;
+        hoff.maxEdgeTurn = 1e9;
+        const p2s::QuadLayout lh = p2s::buildQuadLayout(hl, ch, ho);
+        CHECK(nearHook(p2s::buildQuadLayout(hl, ch, hoff)) == 0);
+        CHECK(nearHook(lh) > 0);
+        checkLayout(lh);
+    }
+
     // loopPiece wraps around the end of the loop.
     const p2s::Polyline piece = p2s::loopPiece(pl, static_cast<int>(pl.pts.size()) - 2, 1);
     CHECK(piece.pts.size() == 4);

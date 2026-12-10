@@ -121,6 +121,26 @@ gsMatrix<> toMatrix(const Polyline & line)
     return Q;
 }
 
+// Open polyline with count points equally spaced by arc length (linear interpolation).
+Polyline resampled(const Polyline & line, size_t count)
+{
+    const size_t n = line.pts.size();
+    std::vector<double> s(n, 0);
+    for (size_t i = 1; i < n; ++i)
+        s[i] = s[i - 1] + std::hypot(line.pts[i][0] - line.pts[i - 1][0], line.pts[i][1] - line.pts[i - 1][1]);
+    Polyline out;
+    size_t k = 0;
+    for (size_t j = 0; j < count; ++j)
+    {
+        const double t = s[n - 1] * j / (count - 1);
+        while (k + 2 < n && s[k + 1] < t) ++k;
+        const double len = s[k + 1] - s[k], a = len > 0 ? (t - s[k]) / len : 0;
+        out.pts.push_back({(1 - a) * line.pts[k][0] + a * line.pts[k + 1][0],
+                           (1 - a) * line.pts[k][1] + a * line.pts[k + 1][1]});
+    }
+    return out;
+}
+
 // Clamps a closed curve with periodic ghost knots to an open knot vector on [0,1].
 gsBSpline<> clampClosed(const gsBSpline<> & c, int p)
 {
@@ -193,7 +213,14 @@ FitResult fitCurve(const Polyline & line, const FitOptions & opt)
 
 FitResult fitCurveWithKnots(const Polyline & line, const gsKnotVector<> & kv, const FitOptions & opt)
 {
-    const gsMatrix<> Q = toMatrix(line);
+    // Too few points for the knot vector leave the system rank deficient (wild control points):
+    // resample by arc length so that every knot span holds data.
+    const std::vector<real_t> br = kv.unique();
+    real_t minSpan = 1;
+    for (size_t i = 1; i < br.size(); ++i) minSpan = std::min(minSpan, br[i] - br[i - 1]);
+    const size_t want = std::min<size_t>(
+        5000, std::max<size_t>(4 * (kv.size() - kv.degree() - 1), static_cast<size_t>(std::ceil(4 / minSpan)) + 1));
+    const gsMatrix<> Q = toMatrix(line.pts.size() < want ? resampled(line, want) : line);
     gsMatrix<> u = chordParams(Q, false);
     FitResult res;
     gsVector<> err;

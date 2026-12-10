@@ -23,9 +23,16 @@ Background for `pixel2spline --patch`. Plan: `plans/002-pipeline-modules.md`. Cu
 
 ## Corners
 
-- Turning angle at point `i`: angle between `p_i − p_{i−w}` and `p_{i+w} − p_i`, window `w = --corner-window` (default 8 points).
-- Candidates above `--corner-angle` (default 30°); greedy non-maximum suppression: strongest first, at least `w` points apart.
-- Smooth parts of the sample images turn < 25°; corners of curved quadrilaterals only 40–60°, hence the low default. Tight curves may give false corners.
+Plan 008 (`detectCornersOnSpline`, `src/boundary.cpp`); the pixel-window method `detectCorners` is kept for tests and comparison.
+
+1. **Smooth fit**: closed B-spline of the loop, tolerance `--corner-fit-tol` (2 px).
+2. **Turning** over arc length `L = --corner-scale` (32 px): tangent angle difference across `[s − L/2, s + L/2]` on a 0.5 px grid. Candidates: local maxima of |turning| above `--corner-angle` (30°); greedy non-maximum suppression, at least `L` apart. Concave corners have negative turning.
+3. **Rounding zone**: around the curvature maximum (same sign), where |κ| > ¼ max, at most `L/2` per side. The corner is the zone's middle, mapped to the loop point with least offset along the tangent (the nearest loop point would sit beside a cut corner). Nudging the corner to the largest pixel-scale turning was tried and dropped: at concave stroke corners the skeleton has a ≈ 3 px bulge, and the nudged corner left a hook that crossed the interior edge.
+4. **Trim**: boundary data within the zone (`Corner::trim`, arc length) next to a corner is replaced by points on the chord from the corner to the first kept point (`trimmedPiece`), so the side fits run straight into the corner: a real kink. Dropping the points instead left the fit free there and short edges curled. Reported as `corner trim` (max distance of the original data to the curves; 2.5 px on `weihnachtsbaum.png`).
+
+Scale: `L` from a scale measurement over all samples (plan 008): corner counts are stable for `L` = 22–45 px on every image, an absolute range; there is none relative to perimeter. A smooth curve of radius `r` gets corners once `L > 0.52 r`.
+
+`--corner-window` (default automatic, `max(8, round(n / 130))`, plan 007) remains only for boundary angles and edge turns in the layout.
 
 ## Sides and knot vectors
 
@@ -44,13 +51,13 @@ Background for `pixel2spline --patch`. Plan: `plans/002-pipeline-modules.md`. Cu
 
 Plans: `plans/003-triangulation-multipatch.md`, `plans/005-boundary-vertex-valence.md`. Files: `src/triangulate.*` (CDT wrapper), `src/quadlayout.*`, `buildMultiPatch` in `src/multipatch.cpp`.
 
-1. **Boundary vertices**: corners; with `--patch-size h` each side split into `round(len/h)` equal arc-length pieces; pieces deviating from their chord by more than 0.2 × chord are halved recursively (curved sides).
+1. **Boundary vertices**: corners; with `--patch-size h` each side split into `round(len/h)` equal arc-length pieces; pieces deviating from their chord by more than 0.2 × chord, or whose end tangents (chords over `w` points into the piece) differ by more than `--max-edge-turn` (90°, catches hooks the sagitta misses), are halved recursively.
 2. **Steiner points** (only with `h > 0`): grid of spacing `h` inside the loop, at least `0.6 h` from it.
 3. **Triangulation**: constrained Delaunay (vendored CDT 2.1.0, `external/CDT/`), outer triangles erased. G+Smo has no usable alternative (`gsSurfMeshTopology::triangulate` fans faces; `gsPlanarDomain::toMesh` is a partly disabled scan-line mesher).
 4. **Pairing**: greedy by quad quality (worst corner angle deviation from 90°; non-convex quads rejected). Also rejected: quads whose two boundary edges meet at a steep boundary vertex (see below).
 5. **Conforming split**: all edges of unpaired triangles are marked; marks propagate to the opposite edge of every quad until stable. Triangle → 3 quads (centroid + edge midpoints), quad → 2 or 4 quads. Boundary midpoints lie on the loop (half arc length).
 6. **Smoothing**: Jacobi-Laplace on interior vertices; an iteration that makes any quad's area ≤ 0 is reverted.
-7. **Curves**: edges opposite in a quad form classes (union-find); one knot vector per class = merge of the adaptive fits of its boundary edges, made **symmetric** (mirrored breakpoints), so reversing an edge keeps its knot vector. Boundary edges are refitted on it with fixed ends, interior edges are straight lines (control points at Greville abscissae).
+7. **Curves**: edges opposite in a quad form classes (union-find); one knot vector per class = merge of the adaptive fits of its boundary edges, made **symmetric** (mirrored breakpoints), so reversing an edge keeps its knot vector. Boundary edges are refitted on it with fixed ends (a piece with fewer than 4 × coefficients points, or fewer than 4 per smallest span, is first resampled by arc length: otherwise the system is rank deficient and the QR solve returns wild control points, plan 007), interior edges are straight lines (control points at Greville abscissae).
 8. **Patches**: one `gsCoonsPatch` per quad (west `v0→v3`, east `v1→v2`, south `v0→v1`, north `v3→v2`); shared edges use the same curve, so neighbours conform exactly.
 
 **Steep boundary vertices** (plan 005): the true corner angle of a quad at a boundary vertex whose two quad edges are both boundary edges is the loop's interior angle there (`boundaryAngle`, chords over `--corner-window` points), not the chord angle used by the quality. Smooth boundary points have ≈ 180° (concave: > 180°), so a single quad there has det J ≈ 0 or < 0 at that patch corner, fixed by the boundary: no barrier mode can repair it. Rule: a non-corner boundary vertex with angle > `--max-boundary-angle` (150°), or a detected corner with angle > 180°, lies in ≥ 2 quads (a corner below 180° may be a single-quad corner by choice). Ensured by the pairing rejection and, only where a vertex still ends in one quad (ear tip of the triangulation), by one inward Steiner point (0.5 × shorter adjacent boundary edge along the inward normal of the windowed tangent; skipped unless inside loop and chord polygon and away from both and from other inward points) and a retry; still failing → error. Unaffected layouts stay identical.
@@ -69,3 +76,4 @@ Pentagon, no patch size: 3 triangles, 1 pair → 5 quads. With a patch size clos
 - The fold in `curved_region.png --patch-size 80` (plan 003) was attributed to a straight interior edge next to a concave boundary edge; the real cause was a steep boundary vertex in a single quad (fixed in plan 005).
 - Leftover triangles cascade splits through quad strips: more patches than necessary.
 - Fill/outline detection uses fixed thresholds.
+- Rounded corners are cut to a kink (plan 008): the boundary deviates there by up to a few pixels (`corner trim`). Treating a rounded tip as smooth (≥ 2 quads, no deviation) is not implemented.

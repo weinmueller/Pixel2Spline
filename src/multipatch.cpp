@@ -1,5 +1,7 @@
 #include "multipatch.h"
 
+#include "boundary.h"
+
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -19,6 +21,29 @@ Polyline reversed(Polyline line)
 {
     std::reverse(line.pts.begin(), line.pts.end());
     return line;
+}
+
+// Max distance of the points to the curve (dense sampling).
+double maxDistance(const gsBSpline<> & c, const Polyline & line)
+{
+    const index_t m = 1000;
+    gsMatrix<> u(1, m), x;
+    for (index_t j = 0; j < m; ++j) u(0, j) = j / real_t(m - 1);
+    c.eval_into(u, x);
+    double worst = 0;
+    for (const auto & p : line.pts)
+    {
+        double d = std::numeric_limits<double>::max();
+        for (index_t j = 0; j < m; ++j) d = std::min<double>(d, std::hypot(x(0, j) - p[0], x(1, j) - p[1]));
+        worst = std::max(worst, d);
+    }
+    return worst;
+}
+
+double trimOf(const PatchOptions & opt, int loopIndex)
+{
+    const auto it = opt.trim.find(loopIndex);
+    return it == opt.trim.end() ? 0 : it->second;
 }
 
 // Fits both sides adaptively, then refits them on the merged knot vector.
@@ -100,9 +125,8 @@ void finish(PatchResult & res, const PatchOptions & opt)
         res.minDetJ = std::min(res.minDetJ, minJacobianDet(res.mp.patch(k)));
 }
 
-} // namespace
-
-PatchResult buildSinglePatch(const std::vector<Polyline> & sides, const PatchOptions & opt)
+// full: untrimmed sides for the trim deviation (empty: no trimming).
+PatchResult singlePatch(const std::vector<Polyline> & sides, const std::vector<Polyline> & full, const PatchOptions & opt)
 {
     if (sides.size() != 4)
         throw std::runtime_error("a single patch needs exactly 4 corners, found " +
@@ -126,9 +150,31 @@ PatchResult buildSinglePatch(const std::vector<Polyline> & sides, const PatchOpt
 
     PatchResult res;
     res.sideMaxErr = {south.maxErr, east.maxErr, north.maxErr, west.maxErr};
+    if (!full.empty())
+    {
+        const gsBSpline<> * curves[4] = {&south.curve, &east.curve, &north.curve, &west.curve};
+        for (int i = 0; i < 4; ++i)
+            res.trimDev = std::max(res.trimDev, maxDistance(*curves[i], full[i]));
+    }
     res.mp.addPatch(coons.result().clone());
     finish(res, opt);
     return res;
+}
+
+} // namespace
+
+PatchResult buildSinglePatch(const std::vector<Polyline> & sides, const PatchOptions & opt)
+{
+    return singlePatch(sides, {}, opt);
+}
+
+PatchResult buildSinglePatch(const Polyline & loop, const std::vector<int> & corners, const PatchOptions & opt)
+{
+    const std::vector<Polyline> full = splitAtCorners(loop, corners);
+    std::vector<Polyline> sides;
+    for (size_t i = 0; i < full.size(); ++i)
+        sides.push_back(trimmedPiece(full[i], trimOf(opt, corners[i]), trimOf(opt, corners[(i + 1) % corners.size()])));
+    return singlePatch(sides, full, opt);
 }
 
 PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const PatchOptions & opt)
@@ -161,7 +207,7 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
     }
 
     // Data of boundary edges, in canonical direction.
-    std::vector<Polyline> data(ne);
+    std::vector<Polyline> data(ne), full(ne);
     std::vector<char> onBoundary(ne, 0);
     for (int e = 0; e < ne; ++e)
     {
@@ -171,7 +217,8 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
         const int la = L.verts[a].loopIndex, lb = L.verts[b].loopIndex;
         const int nb = static_cast<int>(L.boundary.size());
         const int ia = static_cast<int>(std::find(L.boundary.begin(), L.boundary.end(), a) - L.boundary.begin());
-        data[e] = L.boundary[(ia + 1) % nb] == b ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
+        full[e] = L.boundary[(ia + 1) % nb] == b ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
+        data[e] = trimmedPiece(full[e], trimOf(opt, la), trimOf(opt, lb));
     }
 
     // One symmetric knot vector per class, from the adaptive fits of its boundary edges.
@@ -198,6 +245,8 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
             const FitResult r = fitCurveWithKnots(data[e], kv, fo);
             curve[e] = r.curve;
             res.sideMaxErr.push_back(r.maxErr);
+            if (trimOf(opt, L.verts[edges[e].first].loopIndex) > 0 || trimOf(opt, L.verts[edges[e].second].loopIndex) > 0)
+                res.trimDev = std::max(res.trimDev, maxDistance(r.curve, full[e]));
         }
         else
             curve[e] = straightLine(L.verts[edges[e].first].p, L.verts[edges[e].second].p, kv);

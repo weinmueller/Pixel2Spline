@@ -34,8 +34,9 @@ p2s::RegionInput parseInput(const std::string & s)
 int main(int argc, char * argv[])
 {
     std::string input, output = "curve", inputMode = "auto";
-    index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 8;
-    real_t tol = 1.0, cornerAngle = 30, patchSize = 0, maxBoundaryAngle = 150;
+    index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 0;
+    real_t tol = 1.0, cornerAngle = 30, patchSize = 0, maxBoundaryAngle = 150, maxEdgeTurn = 90,
+           cornerScale = 32, cornerFitTol = 2;
     bool normalize = false, patch = false, barrier = false;
 
     gsCmdLine cmd("Fits a B-spline curve to the black curve in an image, or (--patch) a B-spline patch "
@@ -51,9 +52,12 @@ int main(int argc, char * argv[])
     cmd.addSwitch("p", "patch", "Build a planar patch of the region instead of fitting a curve", patch);
     cmd.addString("r", "region", "Patch mode: region drawn as auto, fill or outline", inputMode);
     cmd.addReal("a", "corner-angle", "Patch mode: min turning angle of a corner (degrees)", cornerAngle);
-    cmd.addInt("w", "corner-window", "Patch mode: corner detection window (boundary points)", cornerWindow);
+    cmd.addReal("", "corner-scale", "Patch mode: arc length (pixels) over which a corner turns; min corner spacing", cornerScale);
+    cmd.addReal("", "corner-fit-tol", "Patch mode: tolerance (pixels) of the smooth boundary fit for corner detection", cornerFitTol);
+    cmd.addInt("w", "corner-window", "Patch mode: window (boundary points) for boundary angles and edge turns; 0: automatic", cornerWindow);
     cmd.addSwitch("barrier", "Patch mode: optimize the interior with gsBarrierPatch", barrier);
     cmd.addReal("", "max-boundary-angle", "Patch mode, not 4 corners: boundary points with a larger interior angle (degrees) get >= 2 patches", maxBoundaryAngle);
+    cmd.addReal("", "max-edge-turn", "Patch mode, not 4 corners: split boundary edges turning more (degrees)", maxEdgeTurn);
     cmd.addReal("z", "patch-size", "Patch mode, not 4 corners: target patch size in pixels (0: corners only)", patchSize);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
@@ -76,21 +80,29 @@ int main(int argc, char * argv[])
         if (patch)
         {
             const p2s::Boundary bnd = p2s::extractBoundary(img, parseInput(inputMode), static_cast<int>(spur));
-            const std::vector<int> corners =
-                p2s::detectCorners(bnd.loop, cornerAngle, static_cast<int>(cornerWindow));
+            const int window = cornerWindow > 0 ? static_cast<int>(cornerWindow) : p2s::autoCornerWindow(bnd.loop);
+            p2s::CornerOptions copt;
+            copt.angleDeg = cornerAngle;
+            copt.scale    = cornerScale;
+            copt.fitTol   = cornerFitTol;
+            const std::vector<p2s::Corner> cdet = p2s::detectCornersOnSpline(bnd.loop, copt);
+            const std::vector<int> corners = p2s::cornerIndices(cdet);
 
             p2s::PatchOptions popt;
             popt.fit     = opt;
             popt.barrier = barrier;
+            for (const p2s::Corner & c : cdet)
+                popt.trim[c.index] = c.trim;
             p2s::PatchResult res;
             if (corners.size() == 4 && patchSize <= 0)
-                res = p2s::buildSinglePatch(p2s::splitAtCorners(bnd.loop, corners), popt);
+                res = p2s::buildSinglePatch(bnd.loop, corners, popt);
             else
             {
                 p2s::LayoutOptions lopt;
                 lopt.patchSize = patchSize;
                 lopt.maxBoundaryAngle = maxBoundaryAngle;
-                lopt.angleWindow = static_cast<int>(cornerWindow);
+                lopt.maxEdgeTurn = maxEdgeTurn;
+                lopt.angleWindow = window;
                 const p2s::QuadLayout layout = p2s::buildQuadLayout(bnd.loop, corners, lopt);
                 gsInfo << "layout      : " << layout.triangles << " triangles, " << layout.paired
                        << " pairs -> " << layout.quads.size() << " quads\n";
@@ -107,6 +119,7 @@ int main(int argc, char * argv[])
                    << "patches     : " << res.mp.nPatches()
                    << (res.barrierApplied ? " (barrier optimized)" : " (Coons)") << "\n"
                    << "max error   : " << maxErr << " px (boundary)\n"
+                   << "corner trim : " << res.trimDev << " px (max deviation where corner rounding was cut)\n"
                    << "min det J   : " << res.minDetJ << "\n"
                    << "output      : " << xmlName(output) << "\n";
             if (res.minDetJ <= 0)

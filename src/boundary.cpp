@@ -1,5 +1,6 @@
 #include "boundary.h"
 
+#include "fit.h"
 #include "skeleton.h"
 
 #include <algorithm>
@@ -201,12 +202,168 @@ std::vector<int> detectCorners(const Polyline & loop, double angleDeg, int windo
         for (int c : corners)
         {
             const int d = std::abs(i - c);
-            if (std::min(d, n - d) <= window) { isolated = false; break; }
+            if (std::min(d, n - d) <= 2 * window) { isolated = false; break; }
         }
         if (isolated) corners.push_back(i);
     }
     std::sort(corners.begin(), corners.end());
     return corners;
+}
+
+std::vector<Corner> detectCornersOnSpline(const Polyline & loop, const CornerOptions & opt)
+{
+    const int n = static_cast<int>(loop.pts.size());
+    if (n < 8)
+        throw std::runtime_error("boundary too short for corner detection");
+    Polyline closed = loop;
+    closed.closed = true;
+    FitOptions fo;
+    fo.tol = opt.fitTol;
+    fo.maxCtrl = std::max(200, n / 4);
+    const gismo::gsBSpline<> c = fitCurve(closed, fo).curve;
+
+    // Dense samples: point, tangent angle (unwrapped), curvature, arc length.
+    double perimeter = 0;
+    for (int i = 0; i < n; ++i)
+        perimeter += std::hypot(loop.pts[(i + 1) % n][0] - loop.pts[i][0], loop.pts[(i + 1) % n][1] - loop.pts[i][1]);
+    const int m = std::max(64, static_cast<int>(std::ceil(2 * perimeter)));
+    gismo::gsMatrix<> u(1, m), x, d1, d2;
+    for (int j = 0; j < m; ++j) u(0, j) = static_cast<double>(j) / m;
+    c.eval_into(u, x);
+    c.deriv_into(u, d1);
+    c.deriv2_into(u, d2);
+    std::vector<double> s(m + 1, 0), phi(m), kappa(m);
+    for (int j = 0; j < m; ++j)
+    {
+        const double dx = d1(0, j), dy = d1(1, j);
+        phi[j] = std::atan2(dy, dx);
+        if (j > 0) phi[j] += 2 * M_PI * std::round((phi[j - 1] - phi[j]) / (2 * M_PI));
+        kappa[j] = (dx * d2(1, j) - dy * d2(0, j)) / std::pow(std::hypot(dx, dy), 3);
+        const int k = (j + 1) % m;
+        s[j + 1] = s[j] + std::hypot(x(0, k) - x(0, j), x(1, k) - x(1, j));
+    }
+    const double total = s[m], winding = phi[m - 1] - phi[0] + std::remainder(phi[0] - phi[m - 1], 2 * M_PI);
+    const double L = opt.scale;
+    if (L <= 0)
+        throw std::runtime_error("corner scale must be positive");
+    // Tangent angle at arc length t (any real t, periodic with winding per lap).
+    const auto angleAt = [&](double t) {
+        const double lap = std::floor(t / total);
+        const double r = t - lap * total;
+        const int j = std::min(m - 1, static_cast<int>(std::upper_bound(s.begin(), s.end(), r) - s.begin()) - 1);
+        return phi[j] + lap * winding;
+    };
+    const auto arcDist = [&](double a, double b) { const double d = std::abs(a - b); return std::min(d, total - d); };
+
+    std::vector<double> T(m);
+    for (int j = 0; j < m; ++j)
+        T[j] = angleAt(s[j] + L / 2) - angleAt(s[j] - L / 2);
+    std::vector<int> cand;
+    for (int j = 0; j < m; ++j)
+        if (std::abs(T[j]) * 180 / M_PI > opt.angleDeg && std::abs(T[j]) >= std::abs(T[(j + m - 1) % m]) &&
+            std::abs(T[j]) >= std::abs(T[(j + 1) % m]))
+            cand.push_back(j);
+    std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return std::abs(T[a]) > std::abs(T[b]); });
+
+    std::vector<int> peaks;
+    for (int j : cand)
+    {
+        bool isolated = true;
+        for (int k : peaks)
+            if (arcDist(s[j], s[k]) < L) { isolated = false; break; }
+        if (isolated) peaks.push_back(j);
+    }
+
+    std::vector<Corner> out;
+    for (int j : peaks)
+    {
+        // Curvature maximum of the same sign inside the window.
+        int best = j;
+        for (int k = 0; k < m; ++k)
+            if (arcDist(s[k], s[j]) <= L / 2 && kappa[k] * T[j] > 0 && std::abs(kappa[k]) > std::abs(kappa[best]))
+                best = k;
+        // Rounding zone of the fit: curvature above a quarter of the maximum, at most L/2 per side.
+        // The corner is placed at the middle of the zone (more stable than the maximum itself).
+        int ends[2] = {best, best};
+        for (int e = 0; e < 2; ++e)
+        {
+            const int dir = e == 0 ? -1 : 1;
+            int k = best;
+            while (true)
+            {
+                const int k1 = ((k + dir) % m + m) % m;
+                if (arcDist(s[k1], s[best]) > L / 2 || kappa[k1] * kappa[best] <= 0 ||
+                    std::abs(kappa[k1]) < 0.25 * std::abs(kappa[best]))
+                    break;
+                k = k1;
+            }
+            ends[e] = k;
+        }
+        double zone = s[ends[1]] - s[ends[0]];
+        if (zone < 0) zone += total;
+        double mid = s[ends[0]] + 0.5 * zone;
+        if (mid >= total) mid -= total;
+        const int cj = std::min(m - 1, static_cast<int>(std::upper_bound(s.begin(), s.end(), mid) - s.begin()) - 1);
+
+        // Loop point on the normal through the rounding's middle (the nearest loop point would sit
+        // beside the corner, since the rounding cuts it): least offset from the normal line among
+        // the loop points near the middle.
+        Corner cr;
+        const double tx = d1(0, cj), ty = d1(1, cj), tl = std::hypot(tx, ty);
+        double dmin = 1e300;
+        for (int i = 0; i < n; ++i)
+            dmin = std::min(dmin, std::hypot(loop.pts[i][0] - x(0, cj), loop.pts[i][1] - x(1, cj)));
+        double off = 1e300;
+        for (int i = 0; i < n; ++i)
+        {
+            const double dx = loop.pts[i][0] - x(0, cj), dy = loop.pts[i][1] - x(1, cj);
+            if (std::hypot(dx, dy) > 2 * dmin + 2)
+                continue;
+            const double o = std::abs(dx * tx + dy * ty) / tl; // offset along the tangent
+            if (o < off) { off = o; cr.index = i; }
+        }
+        cr.radius = 1 / std::max(std::abs(kappa[best]), 1e-12);
+        cr.turn = T[j] * 180 / M_PI;
+        cr.trim = std::max(arcDist(s[ends[0]], s[cj]), arcDist(s[ends[1]], s[cj]));
+        out.push_back(cr);
+    }
+    std::sort(out.begin(), out.end(), [](const Corner & a, const Corner & b) { return a.index < b.index; });
+    return out;
+}
+
+Polyline trimmedPiece(const Polyline & piece, double trimStart, double trimEnd)
+{
+    const size_t n = piece.pts.size();
+    std::vector<double> s(n, 0);
+    for (size_t i = 1; i < n; ++i)
+        s[i] = s[i - 1] + std::hypot(piece.pts[i][0] - piece.pts[i - 1][0], piece.pts[i][1] - piece.pts[i - 1][1]);
+    size_t first = 1, last = n - 2; // first and last kept interior points
+    while (first + 1 < n && s[first] <= trimStart) ++first;
+    while (last > 0 && s[n - 1] - s[last] <= trimEnd) --last;
+    if (n < 3 || first > last)
+        return piece; // too short to trim
+    // Trimmed points are replaced by points on the chord to the end point, same arc-length spacing.
+    const auto onChord = [&](size_t end, size_t kept, size_t i) {
+        const double t = s[kept] == s[end] ? 0 : (s[i] - s[end]) / (s[kept] - s[end]);
+        return std::array<double, 2>{piece.pts[end][0] + t * (piece.pts[kept][0] - piece.pts[end][0]),
+                      piece.pts[end][1] + t * (piece.pts[kept][1] - piece.pts[end][1])};
+    };
+    Polyline out;
+    for (size_t i = 0; i < n; ++i)
+        out.pts.push_back(i < first ? onChord(0, first, i) : i > last ? onChord(n - 1, last, i) : piece.pts[i]);
+    return out;
+}
+
+std::vector<int> cornerIndices(const std::vector<Corner> & corners)
+{
+    std::vector<int> idx;
+    for (const Corner & c : corners) idx.push_back(c.index);
+    return idx;
+}
+
+int autoCornerWindow(const Polyline & loop)
+{
+    return std::max(8, static_cast<int>(std::lround(loop.pts.size() / 130.0)));
 }
 
 std::vector<Polyline> splitAtCorners(const Polyline & loop, const std::vector<int> & corners)
