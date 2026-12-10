@@ -34,6 +34,19 @@ int main()
     CHECK_NEAR(rk.curve.coef(0)[0], 0.0, 1e-10);
     CHECK(rk.maxErr <= 1.0);
 
+    // Short piece (5 points) with a knot vector of more coefficients than points: no wild control points.
+    p2s::Polyline shortPiece;
+    for (int i = 0; i <= 4; ++i)
+        shortPiece.pts.push_back({100.0 + i, 200.0 + 0.5 * i});
+    const gsKnotVector<> many(0, 1, 7, 4); // 11 coefficients
+    const p2s::FitResult rs = p2s::fitCurveWithKnots(shortPiece, many, opt);
+    for (index_t i = 0; i < rs.curve.coefs().rows(); ++i)
+    {
+        CHECK(rs.curve.coef(i)[0] >= 100.0 - 1 && rs.curve.coef(i)[0] <= 104.0 + 1);
+        CHECK(rs.curve.coef(i)[1] >= 200.0 - 1 && rs.curve.coef(i)[1] <= 202.0 + 1);
+    }
+    CHECK(rs.maxErr <= opt.tol);
+
     // Closed circle, radius 50: closed curve meets itself.
     p2s::Polyline circle;
     circle.closed = true;

@@ -57,6 +57,21 @@ double segmentDistance(const Point2 & p, const Point2 & a, const Point2 & b)
     return std::hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
 }
 
+// Angle (degrees) between the tangents at the ends of the loop piece a -> b, each a chord over at most
+// window points into the piece (fewer on short pieces).
+double edgeTurn(const Polyline & loop, int a, int b, int window)
+{
+    const int n = static_cast<int>(loop.pts.size());
+    const int len = ((b - a) % n + n) % n;
+    const int w = std::min(window, len / 2);
+    if (w < 1)
+        return 0;
+    const Point2 & a1 = loop.pts[(a + w) % n], & b1 = loop.pts[((b - w) % n + n) % n];
+    const Point2 & pa = loop.pts[a], & pb = loop.pts[b];
+    const double ux = a1[0] - pa[0], uy = a1[1] - pa[1], vx = pb[0] - b1[0], vy = pb[1] - b1[1];
+    return std::abs(std::atan2(ux * vy - uy * vx, ux * vx + uy * vy)) * 180.0 / M_PI;
+}
+
 // Boundary vertex loop indices: corners, uniform side subdivision, sagitta refinement.
 std::vector<int> boundaryIndices(const Polyline & loop, const ArcLength & arc, const std::vector<int> & corners,
                                  const LayoutOptions & opt)
@@ -68,7 +83,7 @@ std::vector<int> boundaryIndices(const Polyline & loop, const ArcLength & arc, c
         for (int i = (a + 1) % arc.n(); i != b; i = (i + 1) % arc.n())
             dev = std::max(dev, segmentDistance(loop.pts[i], loop.pts[a], loop.pts[b]));
         const int m = arc.advance(a, 0.5 * arc.forward(a, b));
-        if (dev > opt.maxSagitta * chord && m != a && m != b)
+        if ((dev > opt.maxSagitta * chord || edgeTurn(loop, a, b, opt.angleWindow) > opt.maxEdgeTurn) && m != a && m != b)
         {
             refine(a, m);
             refine(m, b);

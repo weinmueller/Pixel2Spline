@@ -41,6 +41,20 @@ p2s::PatchResult regionToPatches(const p2s::BinaryImage & img, size_t expectCorn
     return p2s::buildMultiPatch(b.loop, p2s::buildQuadLayout(b.loop, corners, lopt), popt);
 }
 
+// Pipeline as in main: corners on the fitted spline, trimmed corner rounding, automatic window.
+p2s::PatchResult imageToPatches(const p2s::BinaryImage & img, double patchSize)
+{
+    const p2s::Boundary b = p2s::extractBoundary(img, p2s::RegionInput::Auto, 10);
+    const std::vector<p2s::Corner> corners = p2s::detectCornersOnSpline(b.loop, p2s::CornerOptions());
+    p2s::LayoutOptions lopt;
+    lopt.patchSize = patchSize;
+    lopt.angleWindow = p2s::autoCornerWindow(b.loop);
+    p2s::PatchOptions popt;
+    for (const p2s::Corner & c : corners)
+        popt.trim[c.index] = c.trim;
+    return p2s::buildMultiPatch(b.loop, p2s::buildQuadLayout(b.loop, p2s::cornerIndices(corners), lopt), popt);
+}
+
 } // namespace
 
 int main()
@@ -124,6 +138,18 @@ int main()
         const p2s::PatchResult cr = regionToPatches(cimg, 3, z, false);
         CHECK(cr.minDetJ > 0);
         checkConforming(cr.mp);
+    }
+
+    // Large outline drawing with rounded tips and sharp notches (folded before plan 008).
+    const p2s::BinaryImage tree = p2s::loadBinaryImage(P2S_DATA_DIR "/weihnachtsbaum.png");
+    for (double z : {0.0, 150.0})
+    {
+        const p2s::PatchResult tr = imageToPatches(tree, z);
+        CHECK(tr.minDetJ > 0);
+        CHECK(tr.trimDev < 4);
+        for (double e : tr.sideMaxErr)
+            CHECK(e <= 1.0);
+        checkConforming(tr.mp);
     }
 
     return TEST_RESULT();

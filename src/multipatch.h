@@ -5,6 +5,7 @@
 
 #include <gismo.h>
 
+#include <map>
 #include <vector>
 
 namespace p2s
@@ -14,6 +15,7 @@ struct PatchOptions
 {
     FitOptions fit;
     bool       barrier = false; ///< optimize the interior with gsBarrierPatch
+    std::map<int, double> trim; ///< loop index -> arc length of boundary data dropped next to it (corner rounding)
 };
 
 struct PatchResult
@@ -21,12 +23,16 @@ struct PatchResult
     gismo::gsMultiPatch<> mp;
     std::vector<double>   sideMaxErr; ///< max fit error per boundary side (single patch: south, east, north, west)
     double                minDetJ = 0; ///< min Jacobian determinant on a sample grid
+    double                trimDev = 0; ///< max distance of the trimmed (dropped) boundary data to the curves
     bool                  barrierApplied = false;
 };
 
 /// One Coons patch from four consecutive, counter-clockwise boundary pieces
 /// (as returned by splitAtCorners). Opposite sides share a knot vector. Throws if sides.size() != 4.
 PatchResult buildSinglePatch(const std::vector<Polyline> & sides, const PatchOptions & opt);
+
+/// Single patch from a loop with 4 corners; sides are trimmed next to the corners by opt.trim.
+PatchResult buildSinglePatch(const Polyline & loop, const std::vector<int> & corners, const PatchOptions & opt);
 
 /// One Coons patch per quad of the layout; boundary edges are fitted to the loop, interior edges
 /// are straight. Edges opposite in a quad share one symmetric knot vector, so patches conform.
