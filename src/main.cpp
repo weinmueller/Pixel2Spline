@@ -113,10 +113,13 @@ int main(int argc, char * argv[])
                 lopt.maxBoundaryAngle = maxBoundaryAngle;
                 lopt.maxEdgeTurn = maxEdgeTurn;
                 lopt.angleWindow = window;
-                const p2s::QuadLayout layout = p2s::buildQuadLayout(loops, corners, lopt);
+                p2s::QuadLayout layout;
+                res = p2s::buildRepairedMultiPatch(loops, corners, lopt, popt, layout);
                 gsInfo << "layout      : " << layout.triangles << " triangles, " << layout.paired
-                       << " pairs -> " << layout.quads.size() << " quads\n";
-                res = p2s::buildMultiPatch(loops, layout, popt);
+                       << " pairs -> " << layout.quads.size() << " quads";
+                if (res.patchSize != patchSize)
+                    gsInfo << " (patch size " << res.patchSize << " px chosen to avoid folds)";
+                gsInfo << "\n";
             }
             const double maxErr = *std::max_element(res.sideMaxErr.begin(), res.sideMaxErr.end());
             for (size_t k = 0; k < res.mp.nPatches(); ++k)

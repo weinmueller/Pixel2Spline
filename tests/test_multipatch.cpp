@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cmath>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace gismo;
@@ -41,18 +43,35 @@ p2s::PatchResult regionToPatches(const p2s::BinaryImage & img, size_t expectCorn
     return p2s::buildMultiPatch(b.loop, p2s::buildQuadLayout(b.loop, corners, lopt), popt);
 }
 
-// Pipeline as in main: corners on the fitted spline, trimmed corner rounding, automatic window.
-p2s::PatchResult imageToPatches(const p2s::BinaryImage & img, double patchSize)
+// Pipeline as in main: all loops, corners on the fitted spline, trimmed corner rounding, automatic
+// window, fold repair. holes / boundaryEdges (optional) receive the hole and boundary edge counts.
+p2s::PatchResult imageToPatches(const p2s::BinaryImage & img, double patchSize, size_t * holes = nullptr,
+                                size_t * boundaryEdges = nullptr)
 {
     const p2s::Boundary b = p2s::extractBoundary(img, p2s::RegionInput::Auto, 10);
-    const std::vector<p2s::Corner> corners = p2s::detectCornersOnSpline(b.loop, p2s::CornerOptions());
+    std::vector<p2s::Polyline> loops = {b.loop};
+    loops.insert(loops.end(), b.holes.begin(), b.holes.end());
     p2s::LayoutOptions lopt;
     lopt.patchSize = patchSize;
     lopt.angleWindow = p2s::autoCornerWindow(b.loop);
     p2s::PatchOptions popt;
-    for (const p2s::Corner & c : corners)
-        popt.trim[{0, c.index}] = c.trim;
-    return p2s::buildMultiPatch(b.loop, p2s::buildQuadLayout(b.loop, p2s::cornerIndices(corners), lopt), popt);
+    std::vector<std::vector<int>> corners;
+    for (size_t l = 0; l < loops.size(); ++l)
+    {
+        const std::vector<p2s::Corner> cl = p2s::detectCornersOnSpline(loops[l], p2s::CornerOptions());
+        corners.push_back(p2s::cornerIndices(cl));
+        for (const p2s::Corner & c : cl)
+            popt.trim[{static_cast<int>(l), c.index}] = c.trim;
+    }
+    p2s::QuadLayout layout;
+    const p2s::PatchResult res = p2s::buildRepairedMultiPatch(loops, corners, lopt, popt, layout);
+    if (holes) *holes = b.holes.size();
+    if (boundaryEdges)
+    {
+        *boundaryEdges = 0;
+        for (const std::vector<int> & bl : layout.boundary) *boundaryEdges += bl.size();
+    }
+    return res;
 }
 
 } // namespace
@@ -150,6 +169,26 @@ int main()
         for (double e : tr.sideMaxErr)
             CHECK(e <= 1.0);
         checkConforming(tr.mp);
+    }
+
+    // Regions with holes, with and without patch size (z 0 on plate_holes needs the automatic
+    // patch size): valid, conforming, boundary fitted; hole edges are free boundaries.
+    for (const auto & [name, nHoles] : std::vector<std::pair<const char *, size_t>>{
+             {"annulus", 1}, {"plate_holes", 2}, {"l_shape_hole", 1}})
+    {
+        const p2s::BinaryImage himg = p2s::loadBinaryImage(std::string(P2S_DATA_DIR) + "/" + name + ".png");
+        for (double z : {0.0, 40.0, 80.0})
+        {
+            size_t holes = 0, edges = 0;
+            const p2s::PatchResult hr = imageToPatches(himg, z, &holes, &edges);
+            CHECK(holes == nHoles);
+            CHECK(hr.minDetJ > 0);
+            for (double e : hr.sideMaxErr)
+                CHECK(e <= 1.0);
+            CHECK(hr.mp.nBoundary() == edges);
+            CHECK(hr.mp.nBoundary() + 2 * hr.mp.nInterfaces() == 4 * hr.mp.nPatches());
+            checkConforming(hr.mp);
+        }
     }
 
     return TEST_RESULT();

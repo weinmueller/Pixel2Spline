@@ -47,8 +47,9 @@ struct QuadLayout
 /// starts from 3 points equally spaced by arc length (keeping its corners). Every boundary vertex
 /// with an interior angle above opt.maxBoundaryAngle (corners: above max(opt.maxBoundaryAngle, 180))
 /// is covered by at least two quads; throws if that fails.
+/// extra[l] (optional): additional boundary vertex indices of loop l.
 QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
-                           const LayoutOptions & opt);
+                           const LayoutOptions & opt, const std::vector<std::vector<int>> & extra = {});
 
 /// Layout of a simply connected region.
 QuadLayout buildQuadLayout(const Polyline & loop, const std::vector<int> & corners, const LayoutOptions & opt);

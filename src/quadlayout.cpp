@@ -270,15 +270,12 @@ void addInwardPoints(const Region & R, const std::set<std::pair<int, int>> & for
     steiner = std::move(kept);
 }
 
-double signedArea(const QuadLayout & L, const std::array<int, 4> & q)
+bool convex(const QuadLayout & L, const std::array<int, 4> & q)
 {
-    double a = 0;
     for (int i = 0; i < 4; ++i)
-    {
-        const Point2 & p = L.verts[q[i]].p, & r = L.verts[q[(i + 1) % 4]].p;
-        a += p[0] * r[1] - r[0] * p[1];
-    }
-    return 0.5 * a;
+        if (cross(L.verts[q[(i + 3) % 4]].p, L.verts[q[i]].p, L.verts[q[(i + 1) % 4]].p) <= 0)
+            return false;
+    return true;
 }
 
 void sortBoundary(QuadLayout & L, size_t loops)
@@ -311,9 +308,9 @@ void smooth(QuadLayout & L, int iterations)
             L.verts[v].p = {m[0] / nb[v].size(), m[1] / nb[v].size()};
         }
         for (const auto & q : L.quads)
-            if (signedArea(L, q) <= 0)
+            if (!convex(L, q))
             {
-                L.verts = old; // smoothing would fold a quad
+                L.verts = old; // smoothing would make a quad non-convex
                 return;
             }
     }
@@ -533,7 +530,7 @@ QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std:
 } // namespace
 
 QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
-                           const LayoutOptions & opt)
+                           const LayoutOptions & opt, const std::vector<std::vector<int>> & extra)
 {
     if (loops.empty() || corners.size() != loops.size())
         throw std::runtime_error("layout needs one corner list per boundary loop");
@@ -544,6 +541,15 @@ QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vecto
         R.arc.emplace_back(loops[l]);
         R.corners.emplace_back(corners[l].begin(), corners[l].end());
         R.bidx.push_back(boundaryIndices(loops[l], R.arc[l], startVertices(R.arc[l], corners[l]), opt));
+        if (l < extra.size() && !extra[l].empty())
+        {
+            std::vector<int> & b = R.bidx[l];
+            const int first = b.front();
+            b.insert(b.end(), extra[l].begin(), extra[l].end());
+            std::sort(b.begin(), b.end());
+            b.erase(std::unique(b.begin(), b.end()), b.end());
+            std::rotate(b.begin(), std::find(b.begin(), b.end(), first), b.end()); // keep the loop order's start
+        }
         R.pts.push_back(loops[l].pts);
         R.polygons.emplace_back();
         for (int i : R.bidx[l]) R.polygons[l].push_back(loops[l].pts[i]);
