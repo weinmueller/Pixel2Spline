@@ -23,8 +23,8 @@ Non-goals: holes in **outline** mode (several nested strokes); holes touching ea
 - [x] 2. `src/triangulate.{h,cpp}`: `triangulateRegion(outer, holes, steiner)`; holes as constrained edges, `eraseOuterTrianglesAndHoles`. Keep `triangulatePolygon` as a wrapper.
 - [x] 3. `src/quadlayout.{h,cpp}`: input `std::vector<Polyline> loops` (+ corners per loop); `edgeTurn`, `boundaryAngle` per loop; `LayoutVertex::loop` next to `loopIndex`; `QuadLayout::boundary` per loop; `isBoundaryEdge`, boundary split (step 4), steep vertex rule, inward points and Steiner point filter (`inside outer && outside all holes`, distance to all loops) per loop. Loops with < 3 corners: 3 arc-length-equidistant start points.
 - [x] 4. `src/multipatch.{h,cpp}`: `buildMultiPatch(loops, layout, opt)`; boundary edge data via `loopPiece` of the edge's loop; `PatchOptions::trim` keyed by (loop, index).
-- [ ] 5. `src/main.cpp`: corners per loop; pass holes; single-patch path only without holes; report `N holes`; CLI `--min-hole` (pixels).
-- [ ] 6. `data/`: `annulus.png` (round ring, no corners on either loop), `plate_holes.png` (rectangle with one round and one square hole), `l_shape_hole.png`.
+- [x] 5. `src/main.cpp`: corners per loop; pass holes; single-patch path only without holes; report `N holes`; CLI `--min-hole` (pixels).
+- [x] 6. `data/`: `annulus.png` (round ring, no corners on either loop), `plate_holes.png` (rectangle with one round and one square hole), `l_shape_hole.png`.
 - [ ] 7. Tests: `test_boundary` (hole count, orientation, small hole dropped, ring detected as fill), `test_triangulate` (no triangle inside a hole, area = outer − holes), `test_quadlayout` (every hole edge is a boundary edge of exactly one quad), `test_multipatch` (new images: min det J > 0, max boundary error ≤ tol, number of free boundaries in topology = boundary edges).
 - [ ] 8. `.claude/knowledges/region-to-patch.md`: loop convention, hole extraction, new auto-mode criterion; update Limitations.
 
@@ -32,6 +32,9 @@ Non-goals: holes in **outline** mode (several nested strokes); holes touching ea
 - Step 1: threshold 0.15 on (black area / skeleton pixels) / √(largest enclosed white area), applied when that area is ≥ 20 % of the black area. Measured: `closed_curve` 0.030, `quad_outline` 0.036, `weihnachtsbaum` 0.029, 6 px ring 0.040 (outline); 40 px ring 0.42, plate with holes 0.72 (fill). The former "ambiguous" error (enclosed ratio 2–20 %) is gone: such regions are fills with holes. Small holes are not traced rather than filled in the image; a forced `--region fill` on an outline drawing now yields its interior as a hole. `extractBoundary` takes `minHoleArea` (negative: auto).
 - Step 2: holes are inserted loop by loop, so an intersection error names the hole; hole orientation does not matter to CDT. `test_triangulate` part of step 7 done with it.
 - Steps 3 and 4 together (the layout API change breaks `multipatch` otherwise). `QuadLayout::boundary` is one vertex list per loop; new `isForwardBoundaryEdge`. Single-loop overloads of `buildQuadLayout` and `buildMultiPatch` kept. Loops with 2 corners get the midpoint of the longer arc as third start vertex; 0 or 1 corner: thirds of the arc length from the corner (or index 0). `test_quadlayout` part of step 7 done (square and round hole, z 0 / 40; the former "< 3 corners throws" test now expects a valid layout). Samples unchanged (patch counts, errors, min det J for z 0 / 40 / 80).
+- Step 5: corners are detected on every loop with the same options; the corner window stays derived from the outer loop.
+- Corner detection (plan 008) changed, approved 2026-12-13: round holes of radius below about 60 px turned more than 30 degrees over L and got spurious corners. A corner now needs the turning over L minus the turning of the less curved flanking window of length L (same sign) above the angle, so constant curvature never gives a corner. All earlier samples keep their corners and results.
+- Open after step 6: folded patches (min det J < 0) at round holes: `plate_holes` z 0, `l_shape_hole` z 0 and z 80; thin quads next to a hole arc.
 
 ## Risks
 | Risk | Mitigation |

@@ -185,6 +185,12 @@ int main()
         for (int k = 0; k < 628; ++k)
             circle.pts.push_back({100 * std::cos(k / 100.0), 100 * std::sin(k / 100.0)});
         CHECK(p2s::detectCornersOnSpline(circle, p2s::CornerOptions()).empty());
+        // Small circle (radius 30): turns about 60 degrees over the scale, but uniformly.
+        p2s::Polyline small;
+        small.closed = true;
+        for (int k = 0; k < 188; ++k)
+            small.pts.push_back({30 * std::cos(k / 30.0), 30 * std::sin(k / 30.0)});
+        CHECK(p2s::detectCornersOnSpline(small, p2s::CornerOptions()).empty());
     }
 
     // Trimming replaces points near the ends by chord points and keeps the end points.

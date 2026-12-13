@@ -307,15 +307,23 @@ std::vector<Corner> detectCornersOnSpline(const Polyline & loop, const CornerOpt
     };
     const auto arcDist = [&](double a, double b) { const double d = std::abs(a - b); return std::min(d, total - d); };
 
-    std::vector<double> T(m);
+    // T: turning over the window; E: excess over the less curved flanking window of the same length,
+    // so that constant curvature (a circle of any radius) gives no corner.
+    std::vector<double> T(m), E(m);
     for (int j = 0; j < m; ++j)
+    {
         T[j] = angleAt(s[j] + L / 2) - angleAt(s[j] - L / 2);
+        const double tl = angleAt(s[j] - L / 2) - angleAt(s[j] - 1.5 * L);
+        const double tr = angleAt(s[j] + 1.5 * L) - angleAt(s[j] + L / 2);
+        const double flank = std::abs(tl) < std::abs(tr) ? tl : tr;
+        E[j] = flank * T[j] > 0 ? (std::abs(T[j]) > std::abs(flank) ? T[j] - flank : 0) : T[j];
+    }
     std::vector<int> cand;
     for (int j = 0; j < m; ++j)
-        if (std::abs(T[j]) * 180 / M_PI > opt.angleDeg && std::abs(T[j]) >= std::abs(T[(j + m - 1) % m]) &&
-            std::abs(T[j]) >= std::abs(T[(j + 1) % m]))
+        if (std::abs(E[j]) * 180 / M_PI > opt.angleDeg && std::abs(E[j]) >= std::abs(E[(j + m - 1) % m]) &&
+            std::abs(E[j]) >= std::abs(E[(j + 1) % m]))
             cand.push_back(j);
-    std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return std::abs(T[a]) > std::abs(T[b]); });
+    std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return std::abs(E[a]) > std::abs(E[b]); });
 
     std::vector<int> peaks;
     for (int j : cand)
