@@ -5,8 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
-#include <map>
 #include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -227,35 +228,53 @@ PatchResult buildMultiPatch(const std::vector<Polyline> & loops, const QuadLayou
         data[e] = trimmedPiece(full[e], trimAt(a), trimAt(b));
     }
 
-    // One symmetric knot vector per class, from the adaptive fits of its boundary edges.
+    // One symmetric knot vector per class, from the adaptive fits of its boundary edges. Merging and
+    // symmetrizing can miss the tolerance; then the class is fitted again with a tighter one.
+    std::map<int, double> classTol;
     std::map<int, gsKnotVector<>> classKv;
-    for (int e = 0; e < ne; ++e)
-    {
-        auto it = classKv.find(find(e));
-        if (it == classKv.end())
-            it = classKv.emplace(find(e), gsKnotVector<>(0, 1, 0, p + 1)).first;
-        if (onBoundary[e])
-            it->second = mergeKnots(it->second, fitCurve(data[e], fo).curve.knots());
-    }
-    for (auto & [c, kv] : classKv)
-        kv = symmetricKnots(kv);
-
-    // Final edge curves.
     PatchResult res;
     std::vector<gsBSpline<>> curve(ne);
-    for (int e = 0; e < ne; ++e)
+    for (int round = 0;; ++round)
     {
-        const gsKnotVector<> & kv = classKv.at(find(e));
-        if (onBoundary[e])
+        classKv.clear();
+        for (int e = 0; e < ne; ++e)
         {
-            const FitResult r = fitCurveWithKnots(data[e], kv, fo);
-            curve[e] = r.curve;
-            res.sideMaxErr.push_back(r.maxErr);
-            if (trimAt(edges[e].first) > 0 || trimAt(edges[e].second) > 0)
-                res.trimDev = std::max(res.trimDev, maxDistance(r.curve, full[e]));
+            auto it = classKv.find(find(e));
+            if (it == classKv.end())
+                it = classKv.emplace(find(e), gsKnotVector<>(0, 1, 0, p + 1)).first;
+            if (onBoundary[e])
+            {
+                FitOptions fc = fo;
+                fc.tol = classTol.count(find(e)) ? classTol[find(e)] : fo.tol;
+                it->second = mergeKnots(it->second, fitCurve(data[e], fc).curve.knots());
+            }
         }
-        else
-            curve[e] = straightLine(L.verts[edges[e].first].p, L.verts[edges[e].second].p, kv);
+        for (auto & [c, kv] : classKv)
+            kv = symmetricKnots(kv);
+
+        // Final edge curves.
+        res = PatchResult();
+        std::set<int> missed;
+        for (int e = 0; e < ne; ++e)
+        {
+            const gsKnotVector<> & kv = classKv.at(find(e));
+            if (onBoundary[e])
+            {
+                const FitResult r = fitCurveWithKnots(data[e], kv, fo);
+                curve[e] = r.curve;
+                res.sideMaxErr.push_back(r.maxErr);
+                if (trimAt(edges[e].first) > 0 || trimAt(edges[e].second) > 0)
+                    res.trimDev = std::max(res.trimDev, maxDistance(r.curve, full[e]));
+                if (r.maxErr > fo.tol)
+                    missed.insert(find(e));
+            }
+            else
+                curve[e] = straightLine(L.verts[edges[e].first].p, L.verts[edges[e].second].p, kv);
+        }
+        if (missed.empty() || round == 5)
+            break;
+        for (int c : missed)
+            classTol[c] = 0.7 * (classTol.count(c) ? classTol[c] : fo.tol);
     }
     const auto oriented = [&](int a, int b) { // curve from vertex a to vertex b
         const gsBSpline<> & c = curve[edgeId.at({std::min(a, b), std::max(a, b)})];

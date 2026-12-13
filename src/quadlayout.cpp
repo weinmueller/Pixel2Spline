@@ -1,5 +1,7 @@
 #include "quadlayout.h"
 
+#include "matching.h"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -163,6 +165,17 @@ struct Region
     std::vector<std::vector<int>>    bidx;     ///< boundary vertex loop indices per loop
     std::vector<std::vector<Point2>> pts;      ///< loop points per loop
     std::vector<std::vector<Point2>> polygons; ///< boundary polygon per loop
+
+    /// Adds a boundary vertex at the arc-length middle of the edge from bidx[l][k] to the next one.
+    void splitEdge(size_t l, size_t k)
+    {
+        std::vector<int> & b = bidx[l];
+        const int a = b[k], c = b[(k + 1) % b.size()], m = arc[l].advance(a, 0.5 * arc[l].forward(a, c));
+        if (m == a || m == c)
+            return;
+        b.insert(b.begin() + k + 1, m);
+        polygons[l].insert(polygons[l].begin() + k + 1, loops[l].pts[m]);
+    }
 
     double minDistToLoops(const Point2 & p) const
     {
@@ -359,9 +372,10 @@ namespace
 {
 
 // One layout attempt; inward points at the forced boundary vertices. Returns in failed the
-// (loop, loop index) of steep boundary vertices that ended up in a single quad.
+// (loop, loop index) of steep boundary vertices that ended up in a single quad, in splits the
+// (loop, loop index of the start) of the boundary edges of unpaired triangles.
 QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std::set<std::pair<int, int>> & forced,
-                         std::vector<std::pair<int, int>> & failed)
+                         std::vector<std::pair<int, int>> & failed, std::vector<std::pair<int, int>> & splits)
 {
     // 1. Triangulate the boundary polygons with Steiner points.
     std::vector<Point2> steiner = steinerPoints(R, opt.patchSize);
@@ -387,7 +401,7 @@ QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std:
         return boundaryAngle(R.loops[l], i, opt.angleWindow) > limit;
     };
 
-    // 2. Greedy pairing of adjacent triangles by quad quality.
+    // 2. Pair adjacent triangles into quads (matching or greedy by quad quality).
     std::map<EdgeKey, std::vector<int>> edgeTris;
     for (int t = 0; t < L.triangles; ++t)
         for (int i = 0; i < 3; ++i)
@@ -415,35 +429,202 @@ QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std:
         if (quality > 0 && !flat)
             pairs.push_back({quality, ts[0], ts[1], q});
     }
-    std::stable_sort(pairs.begin(), pairs.end(), [](const Pair & a, const Pair & b) { return a.quality > b.quality; });
     std::vector<char> used(L.triangles, 0);
     std::vector<std::array<int, 4>> quads;
-    for (const Pair & p : pairs)
-        if (!used[p.t1] && !used[p.t2])
+    const auto take = [&](const Pair & p) {
+        used[p.t1] = used[p.t2] = 1;
+        quads.push_back(p.quad);
+    };
+    if (opt.pairing == Pairing::Matching)
+    {
+        // Max-cardinality matching on the dual graph; integer weights keep the blossom duals exact.
+        std::vector<WeightedEdge> dual;
+        std::map<EdgeKey, size_t> pairOf;
+        for (size_t k = 0; k < pairs.size(); ++k)
         {
-            used[p.t1] = used[p.t2] = 1;
-            quads.push_back(p.quad);
+            dual.push_back({pairs[k].t1, pairs[k].t2, 1 + std::llround(1e6 * pairs[k].quality)});
+            pairOf[key(pairs[k].t1, pairs[k].t2)] = k;
         }
+        const std::vector<int> mate = maxWeightMatching(L.triangles, dual, true);
+        for (int t = 0; t < L.triangles; ++t)
+            if (mate[t] > t) take(pairs[pairOf.at(key(t, mate[t]))]);
+    }
+    else
+    {
+        std::stable_sort(pairs.begin(), pairs.end(), [](const Pair & a, const Pair & b) { return a.quality > b.quality; });
+        for (const Pair & p : pairs)
+            if (!used[p.t1] && !used[p.t2]) take(p);
+    }
     L.paired = static_cast<int>(quads.size());
+    splits.clear();
+    const auto loopStep = [&](int v, int dir) { // neighbour of boundary vertex v along its loop
+        const std::vector<int> & bl = L.boundary[L.verts[v].loop];
+        const int n = static_cast<int>(bl.size());
+        const int k = static_cast<int>(std::find(bl.begin(), bl.end(), v) - bl.begin());
+        return bl[((k + dir) % n + n) % n];
+    };
+    for (int t = 0; t < L.triangles; ++t)
+        for (int i = 0; i < 3 && !used[t]; ++i)
+        {
+            int a = mesh.tris[t][i], b = mesh.tris[t][(i + 1) % 3];
+            const int c = mesh.tris[t][(i + 2) % 3];
+            if (!L.isBoundaryEdge(a, b))
+                continue;
+            if (steep(c) && !L.isBoundaryEdge(a, c) && !L.isBoundaryEdge(b, c))
+            {
+                // Apex on a boundary too: that side is too coarse; split its edge nearer to a-b.
+                const Point2 m = {0.5 * (L.verts[a].p[0] + L.verts[b].p[0]), 0.5 * (L.verts[a].p[1] + L.verts[b].p[1])};
+                const int cp = loopStep(c, -1), cn = loopStep(c, 1);
+                if (dist(L.verts[cp].p, m) < dist(L.verts[cn].p, m)) { a = cp; b = c; }
+                else { a = c; b = cn; }
+            }
+            const int s = L.isForwardBoundaryEdge(a, b) ? a : b;
+            splits.emplace_back(L.verts[s].loop, L.verts[s].loopIndex);
+        }
 
-    // 3. Mark edges to split: all edges of unpaired triangles, propagated to opposite quad edges.
+    // 3. Mark edges to split. A triangle with one split (interior) edge becomes one quad, with three
+    // it becomes three quads; splits propagate to the opposite edges of quads (chords). Each unpaired
+    // triangle starts one chord, ending in another unpaired triangle or at the boundary.
     std::set<EdgeKey> marked;
     std::vector<std::array<int, 3>> tris;
+    std::map<EdgeKey, int> triOfEdge; // edge -> index into tris
     for (int t = 0; t < L.triangles; ++t)
         if (!used[t])
         {
+            for (int i = 0; i < 3; ++i) triOfEdge[key(mesh.tris[t][i], mesh.tris[t][(i + 1) % 3])] = static_cast<int>(tris.size());
             tris.push_back(mesh.tris[t]);
-            for (int i = 0; i < 3; ++i) marked.insert(key(mesh.tris[t][i], mesh.tris[t][(i + 1) % 3]));
         }
-    for (bool changed = true; changed;)
-    {
-        changed = false;
-        for (const auto & q : quads)
-            for (int i = 0; i < 4; ++i)
-                if (marked.count(key(q[i], q[(i + 1) % 4])) &&
-                    marked.insert(key(q[(i + 2) % 4], q[(i + 3) % 4])).second)
+    std::map<EdgeKey, std::vector<int>> edgeQuads;
+    for (int k = 0; k < static_cast<int>(quads.size()); ++k)
+        for (int i = 0; i < 4; ++i) edgeQuads[key(quads[k][i], quads[k][(i + 1) % 4])].push_back(k);
+    // Chord from edge e of triangle i: (length in quads, end triangle or -1 at the boundary, its edge).
+    struct Chord { int len, i; EdgeKey e; int j; EdgeKey ej; };
+    std::vector<Chord> chords;
+    for (int i = 0; i < static_cast<int>(tris.size()); ++i)
+        for (int r = 0; r < 3; ++r)
+        {
+            const EdgeKey e = key(tris[i][r], tris[i][(r + 1) % 3]);
+            if (L.isBoundaryEdge(e.first, e.second))
+                continue;
+            EdgeKey cur = e;
+            int prev = -1, len = 0;
+            for (;;)
+            {
+                const auto t = triOfEdge.find(cur);
+                if (len > 0 && t != triOfEdge.end())
+                {
+                    if (t->second != i) chords.push_back({len, i, e, t->second, cur});
+                    break;
+                }
+                const auto qs = edgeQuads.find(cur);
+                int q = -1;
+                if (qs != edgeQuads.end())
+                    for (int k : qs->second) if (k != prev) q = k;
+                if (q < 0)
+                {
+                    if (len > 0) chords.push_back({len, i, e, -1, cur}); // reached the boundary
+                    break;
+                }
+                if (++len > static_cast<int>(quads.size()))
+                    break; // closed chord
+                int s = 0;
+                while (key(quads[q][s], quads[q][(s + 1) % 4]) != cur) ++s;
+                cur = key(quads[q][(s + 2) % 4], quads[q][(s + 3) % 4]);
+                prev = q;
+            }
+        }
+    // Each triangle splits one chosen interior edge (-1: all three); the splits propagate through the
+    // quads, and a triangle left with two split edges gets the third as well. Returns the quad count.
+    const auto resolve = [&](const std::vector<int> & choice) {
+        marked.clear();
+        std::vector<EdgeKey> work;
+        const auto mark = [&](const EdgeKey & e) { if (marked.insert(e).second) work.push_back(e); };
+        for (size_t i = 0; i < tris.size(); ++i)
+            for (int r = 0; r < 3; ++r)
+                if (choice[i] < 0 || choice[i] == r) mark(key(tris[i][r], tris[i][(r + 1) % 3]));
+        for (bool changed = true; changed;)
+        {
+            while (!work.empty())
+            {
+                const EdgeKey e = work.back();
+                work.pop_back();
+                const auto qs = edgeQuads.find(e);
+                if (qs == edgeQuads.end())
+                    continue;
+                for (int k : qs->second)
+                {
+                    const auto & q = quads[k];
+                    int s = 0;
+                    while (key(q[s], q[(s + 1) % 4]) != e) ++s;
+                    mark(key(q[(s + 2) % 4], q[(s + 3) % 4]));
+                }
+            }
+            changed = false;
+            for (const auto & t : tris)
+                if (marked.count(key(t[0], t[1])) + marked.count(key(t[1], t[2])) + marked.count(key(t[2], t[0])) == 2)
+                {
+                    for (int r = 0; r < 3; ++r) mark(key(t[r], t[(r + 1) % 3]));
                     changed = true;
+                }
+        }
+        size_t n = 0;
+        for (const auto & q : quads)
+            n += size_t(1) << (marked.count(key(q[0], q[1])) + marked.count(key(q[1], q[2])));
+        for (const auto & t : tris)
+            n += marked.count(key(t[0], t[1])) + marked.count(key(t[1], t[2])) + marked.count(key(t[2], t[0]));
+        return n;
+    };
+    const auto edgeIndex = [&](int i, const EdgeKey & e) {
+        int r = 0;
+        while (key(tris[i][r], tris[i][(r + 1) % 3]) != e) ++r;
+        return r;
+    };
+    // Start: greedy over the chords (between triangles first, or by split quads per triangle; the better
+    // of both), then change single choices while the quad count drops.
+    const auto greedy = [&](std::vector<Chord> order, bool byCost) {
+        std::stable_sort(order.begin(), order.end(), [byCost](const Chord & a, const Chord & b) {
+            if (byCost)
+                return (a.j < 0 ? 2 : 1) * a.len < (b.j < 0 ? 2 : 1) * b.len;
+            return (a.j < 0) != (b.j < 0) ? a.j >= 0 : a.len < b.len;
+        });
+        std::vector<int> choice(tris.size(), -1);
+        for (const Chord & c : order)
+            if (choice[c.i] < 0 && (c.j < 0 || choice[c.j] < 0))
+            {
+                choice[c.i] = edgeIndex(c.i, c.e);
+                if (c.j >= 0) choice[c.j] = edgeIndex(c.j, c.ej);
+            }
+        return choice;
+    };
+    std::vector<std::vector<int>> options(tris.size());
+    for (const Chord & c : chords)
+    {
+        const int r = edgeIndex(c.i, c.e);
+        if (std::find(options[c.i].begin(), options[c.i].end(), r) == options[c.i].end()) options[c.i].push_back(r);
     }
+    std::vector<int> choice = greedy(chords, false);
+    size_t best = resolve(choice);
+    {
+        const std::vector<int> other = greedy(chords, true);
+        const size_t n = resolve(other);
+        if (n < best) { best = n; choice = other; }
+    }
+    for (bool improved = true; improved;)
+    {
+        improved = false;
+        for (size_t i = 0; i < tris.size(); ++i)
+            for (int r : options[i])
+            {
+                if (r == choice[i])
+                    continue;
+                const int old = choice[i];
+                choice[i] = r;
+                const size_t n = resolve(choice);
+                if (n < best) { best = n; improved = true; }
+                else choice[i] = old;
+            }
+    }
+    resolve(choice);
 
     // 4. Split marked edges at their midpoint (on the loop for boundary edges).
     std::map<EdgeKey, int> mid;
@@ -477,6 +658,15 @@ QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std:
 
     for (const auto & t : tris)
     {
+        int r = 0;
+        while (r < 3 && !marked.count(key(t[r], t[(r + 1) % 3]))) ++r;
+        if (r < 3 && !marked.count(key(t[(r + 1) % 3], t[(r + 2) % 3])))
+        {
+            // One split edge: quad a, m, b, c (straight at m until smoothing moves m away from b).
+            const int a = t[r], b = t[(r + 1) % 3], c = t[(r + 2) % 3];
+            L.quads.push_back({a, M(a, b), b, c});
+            continue;
+        }
         const int a = t[0], b = t[1], c = t[2];
         const int g = addCentre({a, b, c});
         L.quads.push_back({a, M(a, b), g, M(c, a)});
@@ -555,23 +745,92 @@ QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vecto
         for (int i : R.bidx[l]) R.polygons[l].push_back(loops[l].pts[i]);
     }
 
-    // Add inward points only where a steep boundary vertex ended up in a single quad, then retry.
-    std::set<std::pair<int, int>> forced;
-    std::vector<std::pair<int, int>> failed;
-    for (;;)
-    {
-        QuadLayout L = layoutAttempt(R, opt, forced, failed);
-        const size_t before = forced.size();
-        forced.insert(failed.begin(), failed.end());
-        if (failed.empty())
-            return L;
-        if (forced.size() == before)
+    // Matching: an odd triangle count (= boundary vertices + 2 interior vertices + 2 holes - 2) leaves
+    // one triangle unpaired; then one more boundary vertex at the middle of the longest boundary edge.
+    const auto makeEven = [&]() {
+        size_t nb = 0, bl = 0, bk = 0;
+        double best = -1;
+        for (size_t l = 0; l < R.bidx.size(); ++l)
         {
-            const Point2 & p = loops[failed.front().first].pts[failed.front().second];
-            throw std::runtime_error("degenerate patch corner at boundary point (" + std::to_string(p[0]) + ", " +
-                                     std::to_string(p[1]) + "); try a larger --max-boundary-angle or another --patch-size");
+            nb += R.bidx[l].size();
+            for (size_t k = 0; k < R.bidx[l].size(); ++k)
+            {
+                const double len = R.arc[l].forward(R.bidx[l][k], R.bidx[l][(k + 1) % R.bidx[l].size()]);
+                if (len > best) { best = len; bl = l; bk = k; }
+            }
+        }
+        if (nb % 2 == 1) R.splitEdge(bl, bk);
+    };
+
+    // Add inward points where a steep boundary vertex ended up in a single quad, then retry; throws
+    // if that does not help.
+    std::set<std::pair<int, int>> forced;
+    const auto attempt = [&](const LayoutOptions & o, std::vector<std::pair<int, int>> & splits) {
+        std::vector<std::pair<int, int>> failed;
+        for (;;)
+        {
+            QuadLayout L = layoutAttempt(R, o, forced, failed, splits);
+            const size_t before = forced.size();
+            forced.insert(failed.begin(), failed.end());
+            if (failed.empty())
+                return L;
+            if (forced.size() == before)
+            {
+                const Point2 & p = loops[failed.front().first].pts[failed.front().second];
+                throw std::runtime_error("degenerate patch corner at boundary point (" + std::to_string(p[0]) + ", " +
+                                         std::to_string(p[1]) + "); try a larger --max-boundary-angle or another --patch-size");
+            }
+        }
+    };
+
+    std::vector<std::pair<int, int>> splits;
+    if (opt.pairing == Pairing::Greedy)
+        return attempt(opt, splits);
+
+    // Matching: split the boundary edges of unpaired triangles and match again (a boundary that is
+    // subdivided too coarsely for a perfect matching, e.g. a ring with fewer vertices inside than
+    // outside). Keep the layout with the fewest quads; the greedy layout is a candidate as well.
+    QuadLayout best;
+    bool found = false;
+    std::string error;
+    const auto consider = [&](const LayoutOptions & o) {
+        try
+        {
+            QuadLayout L = attempt(o, splits);
+            const bool better = !found || L.quads.size() < best.quads.size();
+            if (better)
+                best = std::move(L);
+            found = true;
+            return better;
+        }
+        catch (const std::runtime_error & e)
+        {
+            error = e.what();
+            splits.clear();
+            return false;
+        }
+    };
+    LayoutOptions greedy = opt;
+    greedy.pairing = Pairing::Greedy;
+    consider(greedy);
+    for (int round = 0, stall = 0; round <= opt.refineRounds; ++round)
+    {
+        makeEven();
+        if (!consider(opt) && ++stall >= 2)
+            break;
+        if (splits.empty())
+            break;
+        std::sort(splits.begin(), splits.end());
+        splits.erase(std::unique(splits.begin(), splits.end()), splits.end());
+        for (const auto & [l, a] : splits)
+        {
+            const auto & b = R.bidx[l];
+            R.splitEdge(l, std::find(b.begin(), b.end(), a) - b.begin());
         }
     }
+    if (!found)
+        throw std::runtime_error(error);
+    return best;
 }
 
 QuadLayout buildQuadLayout(const Polyline & loop, const std::vector<int> & corners, const LayoutOptions & opt)

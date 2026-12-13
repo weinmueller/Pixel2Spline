@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace p2s
@@ -112,6 +113,8 @@ Polyline traceContour(const BinaryImage & img, int sx, int sy, int back)
 
     int cx = sx, cy = sy;
     const int bx0 = sx + MX[back], by0 = sy + MY[back];
+    std::vector<char> visited(img.data.size(), 0);
+    visited[sy * img.width + sx] = 1;
     const size_t maxSteps = 4 * img.data.size();
     for (size_t step = 0; step < maxSteps; ++step)
     {
@@ -130,6 +133,9 @@ Polyline traceContour(const BinaryImage & img, int sx, int sy, int back)
             if (MX[j] == bx - cx && MY[j] == by - cy) { back = j; break; }
         if (cx == sx && cy == sy && bx == bx0 && by == by0)
             return line;
+        if (visited[cy * img.width + cx]++)
+            throw std::runtime_error("region touches itself or is one pixel wide at pixel (" + std::to_string(cx)
+                                     + ", " + std::to_string(cy) + "); try --smooth");
         line.pts.push_back({cx + 0.5, img.height - cy - 0.5});
     }
     if (line.pts.size() < 3)
