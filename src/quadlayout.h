@@ -22,7 +22,8 @@ struct LayoutOptions
 struct LayoutVertex
 {
     Point2 p;
-    int    loopIndex = -1; ///< index into the boundary loop, -1 for interior vertices
+    int    loop      = -1; ///< boundary loop (0: outer, 1..: holes), -1 for interior vertices
+    int    loopIndex = -1; ///< index into that loop, -1 for interior vertices
 };
 
 /// Conforming quadrilateral layout of a region.
@@ -30,21 +31,29 @@ struct QuadLayout
 {
     std::vector<LayoutVertex>       verts;
     std::vector<std::array<int, 4>> quads;    ///< counter-clockwise
-    std::vector<int>                boundary; ///< boundary vertex ids in loop order
+    std::vector<std::vector<int>>   boundary; ///< per loop: boundary vertex ids in loop order
     int triangles = 0, paired = 0;            ///< statistics of the triangulation step
 
-    /// True if a-b is a boundary edge (consecutive boundary vertices).
+    /// True if b follows a on the boundary of their common loop.
+    bool isForwardBoundaryEdge(int a, int b) const;
+    /// True if a-b is a boundary edge (consecutive boundary vertices of one loop).
     bool isBoundaryEdge(int a, int b) const;
 };
 
 /// Triangulates the region (corners, side subdivisions, Steiner points), pairs triangles into
 /// quads, splits the remaining triangles into 3 quads (and neighbouring quads conformingly)
-/// and smooths interior vertices. Needs at least 3 corners. Every boundary vertex with an interior
-/// angle above opt.maxBoundaryAngle (corners: above max(opt.maxBoundaryAngle, 180)) is covered by at
-/// least two quads; throws if that fails.
+/// and smooths interior vertices. loops[0] is the outer loop, the others are holes; the region lies
+/// left of every loop. corners[l]: sorted corner indices of loop l; a loop with fewer than 3 corners
+/// starts from 3 points equally spaced by arc length (keeping its corners). Every boundary vertex
+/// with an interior angle above opt.maxBoundaryAngle (corners: above max(opt.maxBoundaryAngle, 180))
+/// is covered by at least two quads; throws if that fails.
+QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
+                           const LayoutOptions & opt);
+
+/// Layout of a simply connected region.
 QuadLayout buildQuadLayout(const Polyline & loop, const std::vector<int> & corners, const LayoutOptions & opt);
 
-/// Interior angle (degrees) of the counter-clockwise loop at index i, from the chords to the points
+/// Interior angle (degrees) of the loop at index i (region on the left), from the chords to the points
 /// window steps before and after: about 180 on smooth parts, < 180 at convex, > 180 at concave corners.
 double boundaryAngle(const Polyline & loop, int i, int window);
 

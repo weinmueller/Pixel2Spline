@@ -51,7 +51,7 @@ p2s::PatchResult imageToPatches(const p2s::BinaryImage & img, double patchSize)
     lopt.angleWindow = p2s::autoCornerWindow(b.loop);
     p2s::PatchOptions popt;
     for (const p2s::Corner & c : corners)
-        popt.trim[c.index] = c.trim;
+        popt.trim[{0, c.index}] = c.trim;
     return p2s::buildMultiPatch(b.loop, p2s::buildQuadLayout(b.loop, p2s::cornerIndices(corners), lopt), popt);
 }
 

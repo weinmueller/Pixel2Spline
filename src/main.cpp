@@ -92,7 +92,7 @@ int main(int argc, char * argv[])
             popt.fit     = opt;
             popt.barrier = barrier;
             for (const p2s::Corner & c : cdet)
-                popt.trim[c.index] = c.trim;
+                popt.trim[{0, c.index}] = c.trim;
             p2s::PatchResult res;
             if (corners.size() == 4 && patchSize <= 0)
                 res = p2s::buildSinglePatch(bnd.loop, corners, popt);

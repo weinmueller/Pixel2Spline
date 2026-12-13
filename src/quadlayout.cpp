@@ -72,10 +72,33 @@ double edgeTurn(const Polyline & loop, int a, int b, int window)
     return std::abs(std::atan2(ux * vy - uy * vx, ux * vx + uy * vy)) * 180.0 / M_PI;
 }
 
-// Boundary vertex loop indices: corners, uniform side subdivision, sagitta refinement.
-std::vector<int> boundaryIndices(const Polyline & loop, const ArcLength & arc, const std::vector<int> & corners,
+// Corners, completed to at least 3 start vertices equally spaced by arc length; sorted.
+std::vector<int> startVertices(const ArcLength & arc, std::vector<int> corners)
+{
+    if (corners.size() == 2)
+    {
+        const int a = corners[0], b = corners[1];
+        corners.push_back(arc.forward(a, b) >= arc.forward(b, a) ? arc.advance(a, 0.5 * arc.forward(a, b))
+                                                                 : arc.advance(b, 0.5 * arc.forward(b, a)));
+    }
+    else if (corners.size() < 2)
+    {
+        const int c = corners.empty() ? 0 : corners[0];
+        const double len = arc.s.back();
+        corners = {c, arc.advance(c, len / 3), arc.advance(c, 2 * len / 3)};
+    }
+    std::sort(corners.begin(), corners.end());
+    corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
+    if (corners.size() < 3)
+        throw std::runtime_error("boundary loop too short for a layout");
+    return corners;
+}
+
+// Boundary vertex loop indices: start vertices, uniform side subdivision, sagitta refinement.
+std::vector<int> boundaryIndices(const Polyline & loop, const ArcLength & arc, const std::vector<int> & starts,
                                  const LayoutOptions & opt)
 {
+    const std::vector<int> & corners = starts;
     std::vector<int> out;
     std::function<void(int, int)> refine = [&](int a, int b) {
         const double chord = dist(loop.pts[a], loop.pts[b]);
@@ -121,15 +144,50 @@ bool insidePolygon(const std::vector<Point2> & poly, const Point2 & p)
     return in;
 }
 
-bool insideLoop(const Polyline & loop, const Point2 & p) { return insidePolygon(loop.pts, p); }
+// Inside the first polygon and outside all others.
+bool insideRegion(const std::vector<std::vector<Point2>> & polys, const Point2 & p)
+{
+    if (!insidePolygon(polys[0], p))
+        return false;
+    for (size_t h = 1; h < polys.size(); ++h)
+        if (insidePolygon(polys[h], p)) return false;
+    return true;
+}
 
-std::vector<Point2> steinerPoints(const Polyline & loop, double h)
+// The region: its loops and, per loop, the boundary vertices of the layout.
+struct Region
+{
+    std::vector<Polyline>            loops;    ///< 0: outer, then holes
+    std::vector<ArcLength>           arc;
+    std::vector<std::set<int>>       corners;  ///< detected corners per loop
+    std::vector<std::vector<int>>    bidx;     ///< boundary vertex loop indices per loop
+    std::vector<std::vector<Point2>> pts;      ///< loop points per loop
+    std::vector<std::vector<Point2>> polygons; ///< boundary polygon per loop
+
+    double minDistToLoops(const Point2 & p) const
+    {
+        double d = 1e300;
+        for (const auto & l : pts)
+            for (const Point2 & q : l) d = std::min(d, dist(p, q));
+        return d;
+    }
+    double minDistToPolygons(const Point2 & p) const
+    {
+        double d = 1e300;
+        for (const auto & poly : polygons)
+            for (size_t j = 0; j < poly.size(); ++j)
+                d = std::min(d, segmentDistance(p, poly[j], poly[(j + 1) % poly.size()]));
+        return d;
+    }
+};
+
+std::vector<Point2> steinerPoints(const Region & R, double h)
 {
     std::vector<Point2> out;
     if (h <= 0)
         return out;
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
-    for (const Point2 & p : loop.pts)
+    for (const Point2 & p : R.pts[0])
     {
         x0 = std::min(x0, p[0]); x1 = std::max(x1, p[0]);
         y0 = std::min(y0, p[1]); y1 = std::max(y1, p[1]);
@@ -138,11 +196,8 @@ std::vector<Point2> steinerPoints(const Polyline & loop, double h)
         for (double x = x0 + 0.5 * h; x < x1; x += h)
         {
             const Point2 p = {x, y};
-            if (!insideLoop(loop, p))
-                continue;
-            double d = 1e300;
-            for (const Point2 & q : loop.pts) d = std::min(d, dist(p, q));
-            if (d >= 0.6 * h) out.push_back(p);
+            if (insideRegion(R.pts, p) && R.minDistToLoops(p) >= 0.6 * h)
+                out.push_back(p);
         }
     return out;
 }
@@ -164,42 +219,45 @@ double quadQuality(const std::array<Point2, 4> & q)
     return worst;
 }
 
-// One point inward from every forced boundary vertex (loop index) that is convex in the polygon,
-// so that the vertex gets an interior edge (no ear tip). The point must lie inside both the loop and
-// the boundary polygon, away from them and from the other inward points; otherwise it is skipped
-// (the caller then reports the vertex). Grid points too close to an inward point are dropped.
-void addInwardPoints(const Polyline & loop, const std::vector<int> & bidx, const std::set<int> & forced,
-                     int window, std::vector<Point2> & steiner)
+// One point inward from every forced boundary vertex (loop, loop index) that is convex in its
+// boundary polygon, so that the vertex gets an interior edge (no ear tip). The point must lie inside
+// both the region and its boundary polygons, away from them and from the other inward points;
+// otherwise it is skipped (the caller then reports the vertex). Grid points too close to an inward
+// point are dropped.
+void addInwardPoints(const Region & R, const std::set<std::pair<int, int>> & forced, int window,
+                     std::vector<Point2> & steiner)
 {
-    const int nb = static_cast<int>(bidx.size()), nl = static_cast<int>(loop.pts.size());
-    std::vector<Point2> polygon;
-    for (int i : bidx) polygon.push_back(loop.pts[i]);
     std::vector<Point2> inward;
     std::vector<double> radius;
-    for (int k = 0; k < nb; ++k)
+    for (size_t l = 0; l < R.loops.size(); ++l)
     {
-        const int i = bidx[k];
-        if (!forced.count(i))
-            continue;
-        const Point2 & p = loop.pts[i];
-        const Point2 & prev = polygon[(k + nb - 1) % nb], & next = polygon[(k + 1) % nb];
-        if (cross(prev, p, next) <= 0)
-            continue; // reflex in the polygon: cannot be an ear tip
-        // Tangent over the smoothed window (pixel staircases make direct neighbours unreliable).
-        const Point2 & a = loop.pts[((i - window) % nl + nl) % nl], & c = loop.pts[(i + window) % nl];
-        const double tl = dist(a, c);
-        if (tl <= 0)
-            continue;
-        const double d = 0.5 * std::min(dist(p, prev), dist(p, next));
-        const Point2 q = {p[0] - d * (c[1] - a[1]) / tl, p[1] + d * (c[0] - a[0]) / tl}; // left of the tangent
-        double dl = 1e300, dc = 1e300, dq = 1e300;
-        for (const Point2 & r : loop.pts) dl = std::min(dl, dist(q, r));
-        for (int j = 0; j < nb; ++j) dc = std::min(dc, segmentDistance(q, polygon[j], polygon[(j + 1) % nb]));
-        for (size_t j = 0; j < inward.size(); ++j) dq = std::min(dq, dist(q, inward[j]) / std::min(d, radius[j]));
-        if (!insideLoop(loop, q) || !insidePolygon(polygon, q) || dl < 0.5 * d || dc < 0.25 * d || dq < 0.5)
-            continue;
-        inward.push_back(q);
-        radius.push_back(d);
+        const Polyline & loop = R.loops[l];
+        const std::vector<Point2> & polygon = R.polygons[l];
+        const int nb = static_cast<int>(polygon.size()), nl = static_cast<int>(loop.pts.size());
+        for (int k = 0; k < nb; ++k)
+        {
+            const int i = R.bidx[l][k];
+            if (!forced.count({static_cast<int>(l), i}))
+                continue;
+            const Point2 & p = loop.pts[i];
+            const Point2 & prev = polygon[(k + nb - 1) % nb], & next = polygon[(k + 1) % nb];
+            if (cross(prev, p, next) <= 0)
+                continue; // reflex in the polygon: cannot be an ear tip
+            // Tangent over the smoothed window (pixel staircases make direct neighbours unreliable).
+            const Point2 & a = loop.pts[((i - window) % nl + nl) % nl], & c = loop.pts[(i + window) % nl];
+            const double tl = dist(a, c);
+            if (tl <= 0)
+                continue;
+            const double d = 0.5 * std::min(dist(p, prev), dist(p, next));
+            const Point2 q = {p[0] - d * (c[1] - a[1]) / tl, p[1] + d * (c[0] - a[0]) / tl}; // left of the tangent
+            double dq = 1e300;
+            for (size_t j = 0; j < inward.size(); ++j) dq = std::min(dq, dist(q, inward[j]) / std::min(d, radius[j]));
+            if (!insideRegion(R.pts, q) || !insideRegion(R.polygons, q) || R.minDistToLoops(q) < 0.5 * d ||
+                R.minDistToPolygons(q) < 0.25 * d || dq < 0.5)
+                continue;
+            inward.push_back(q);
+            radius.push_back(d);
+        }
     }
     std::vector<Point2> kept;
     for (const Point2 & g : steiner)
@@ -223,13 +281,13 @@ double signedArea(const QuadLayout & L, const std::array<int, 4> & q)
     return 0.5 * a;
 }
 
-void sortBoundary(QuadLayout & L)
+void sortBoundary(QuadLayout & L, size_t loops)
 {
-    L.boundary.clear();
+    L.boundary.assign(loops, {});
     for (int v = 0; v < static_cast<int>(L.verts.size()); ++v)
-        if (L.verts[v].loopIndex >= 0) L.boundary.push_back(v);
-    std::sort(L.boundary.begin(), L.boundary.end(),
-              [&](int a, int b) { return L.verts[a].loopIndex < L.verts[b].loopIndex; });
+        if (L.verts[v].loop >= 0) L.boundary[L.verts[v].loop].push_back(v);
+    for (std::vector<int> & b : L.boundary)
+        std::sort(b.begin(), b.end(), [&](int x, int y) { return L.verts[x].loopIndex < L.verts[y].loopIndex; });
 }
 
 void smooth(QuadLayout & L, int iterations)
@@ -246,7 +304,7 @@ void smooth(QuadLayout & L, int iterations)
         const std::vector<LayoutVertex> old = L.verts;
         for (size_t v = 0; v < L.verts.size(); ++v)
         {
-            if (L.verts[v].loopIndex >= 0 || nb[v].empty())
+            if (L.verts[v].loop >= 0 || nb[v].empty())
                 continue;
             Point2 m = {0, 0};
             for (int w : nb[v]) { m[0] += old[w].p[0]; m[1] += old[w].p[1]; }
@@ -263,15 +321,20 @@ void smooth(QuadLayout & L, int iterations)
 
 } // namespace
 
+bool QuadLayout::isForwardBoundaryEdge(int a, int b) const
+{
+    const int l = verts[a].loop;
+    if (l < 0 || verts[b].loop != l)
+        return false;
+    const std::vector<int> & bl = boundary[l];
+    const int n = static_cast<int>(bl.size());
+    const int i = static_cast<int>(std::find(bl.begin(), bl.end(), a) - bl.begin());
+    return i < n && bl[(i + 1) % n] == b;
+}
+
 bool QuadLayout::isBoundaryEdge(int a, int b) const
 {
-    const int n = static_cast<int>(boundary.size());
-    const auto ia = std::find(boundary.begin(), boundary.end(), a);
-    const auto ib = std::find(boundary.begin(), boundary.end(), b);
-    if (ia == boundary.end() || ib == boundary.end())
-        return false;
-    const int i = static_cast<int>(ia - boundary.begin()), j = static_cast<int>(ib - boundary.begin());
-    return j == (i + 1) % n || i == (j + 1) % n;
+    return isForwardBoundaryEdge(a, b) || isForwardBoundaryEdge(b, a);
 }
 
 double boundaryAngle(const Polyline & loop, int i, int window)
@@ -298,32 +361,33 @@ Polyline loopPiece(const Polyline & loop, int i, int j)
 namespace
 {
 
-// One layout attempt; inward points at the forced boundary vertices. Returns in failed the loop
-// indices of steep boundary vertices that ended up in a single quad.
-QuadLayout layoutAttempt(const Polyline & loop, const ArcLength & arc, const std::vector<int> & bidx,
-                         const std::set<int> & corners, const LayoutOptions & opt, const std::set<int> & forced,
-                         std::vector<int> & failed)
+// One layout attempt; inward points at the forced boundary vertices. Returns in failed the
+// (loop, loop index) of steep boundary vertices that ended up in a single quad.
+QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std::set<std::pair<int, int>> & forced,
+                         std::vector<std::pair<int, int>> & failed)
 {
-    // 1. Triangulate the boundary polygon with Steiner points.
-    std::vector<Point2> polygon;
-    for (int i : bidx) polygon.push_back(loop.pts[i]);
-    std::vector<Point2> steiner = steinerPoints(loop, opt.patchSize);
-    addInwardPoints(loop, bidx, forced, opt.angleWindow, steiner);
-    const TriMesh mesh = triangulatePolygon(polygon, steiner);
+    // 1. Triangulate the boundary polygons with Steiner points.
+    std::vector<Point2> steiner = steinerPoints(R, opt.patchSize);
+    addInwardPoints(R, forced, opt.angleWindow, steiner);
+    const std::vector<std::vector<Point2>> holes(R.polygons.begin() + 1, R.polygons.end());
+    const TriMesh mesh = triangulateRegion(R.polygons[0], holes, steiner);
 
     QuadLayout L;
-    for (size_t v = 0; v < mesh.pts.size(); ++v)
-        L.verts.push_back({mesh.pts[v], v < bidx.size() ? bidx[v] : -1});
-    sortBoundary(L);
+    for (size_t l = 0; l < R.loops.size(); ++l)
+        for (int i : R.bidx[l])
+            L.verts.push_back({mesh.pts[L.verts.size()], static_cast<int>(l), i});
+    while (L.verts.size() < mesh.pts.size())
+        L.verts.push_back({mesh.pts[L.verts.size()], -1, -1});
+    sortBoundary(L, R.loops.size());
     L.triangles = static_cast<int>(mesh.tris.size());
     // Boundary vertices that must not be the corner between two boundary edges of one quad. Detected
     // corners only from 180 degrees on: below that, a single quad there is valid by choice of the corner.
     const auto steep = [&](int v) {
-        const int i = L.verts[v].loopIndex;
-        if (i < 0)
+        const int l = L.verts[v].loop, i = L.verts[v].loopIndex;
+        if (l < 0)
             return false;
-        const double limit = corners.count(i) ? std::max(opt.maxBoundaryAngle, 180.0) : opt.maxBoundaryAngle;
-        return boundaryAngle(loop, i, opt.angleWindow) > limit;
+        const double limit = R.corners[l].count(i) ? std::max(opt.maxBoundaryAngle, 180.0) : opt.maxBoundaryAngle;
+        return boundaryAngle(R.loops[l], i, opt.angleWindow) > limit;
     };
 
     // 2. Greedy pairing of adjacent triangles by quad quality.
@@ -391,12 +455,12 @@ QuadLayout layoutAttempt(const Polyline & loop, const ArcLength & arc, const std
         LayoutVertex m;
         if (L.isBoundaryEdge(e.first, e.second))
         {
+            const int l = L.verts[e.first].loop;
             int a = L.verts[e.first].loopIndex, b = L.verts[e.second].loopIndex;
-            const int na = static_cast<int>(L.boundary.size());
-            const int ia = static_cast<int>(std::find(L.boundary.begin(), L.boundary.end(), e.first) - L.boundary.begin());
-            if (L.boundary[(ia + 1) % na] != e.second) std::swap(a, b); // walk forward from a to b
-            m.loopIndex = arc.advance(a, 0.5 * arc.forward(a, b));
-            m.p = loop.pts[m.loopIndex];
+            if (!L.isForwardBoundaryEdge(e.first, e.second)) std::swap(a, b); // walk forward from a to b
+            m.loop = l;
+            m.loopIndex = R.arc[l].advance(a, 0.5 * R.arc[l].forward(a, b));
+            m.p = R.loops[l].pts[m.loopIndex];
         }
         else
         {
@@ -410,7 +474,7 @@ QuadLayout layoutAttempt(const Polyline & loop, const ArcLength & arc, const std
     const auto addCentre = [&](const std::vector<int> & vs) {
         Point2 c = {0, 0};
         for (int v : vs) { c[0] += L.verts[v].p[0] / vs.size(); c[1] += L.verts[v].p[1] / vs.size(); }
-        L.verts.push_back({c, -1});
+        L.verts.push_back({c, -1, -1});
         return static_cast<int>(L.verts.size()) - 1;
     };
 
@@ -449,7 +513,7 @@ QuadLayout layoutAttempt(const Polyline & loop, const ArcLength & arc, const std
         else
             L.quads.push_back(q);
     }
-    sortBoundary(L);
+    sortBoundary(L, R.loops.size());
 
     // 5. Smooth interior vertices.
     smooth(L, opt.smoothIter);
@@ -459,40 +523,54 @@ QuadLayout layoutAttempt(const Polyline & loop, const ArcLength & arc, const std
     for (const auto & q : L.quads)
         for (int v : q) ++count[v];
     failed.clear();
-    for (int v : L.boundary)
-        if (count[v] < 2 && steep(v))
-            failed.push_back(L.verts[v].loopIndex);
+    for (const std::vector<int> & bl : L.boundary)
+        for (int v : bl)
+            if (count[v] < 2 && steep(v))
+                failed.emplace_back(L.verts[v].loop, L.verts[v].loopIndex);
     return L;
 }
 
 } // namespace
 
-QuadLayout buildQuadLayout(const Polyline & loop, const std::vector<int> & corners, const LayoutOptions & opt)
+QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
+                           const LayoutOptions & opt)
 {
-    if (corners.size() < 3)
-        throw std::runtime_error("a multipatch layout needs at least 3 corners, found " +
-                                 std::to_string(corners.size()));
-    const ArcLength arc(loop);
-    const std::vector<int> bidx = boundaryIndices(loop, arc, corners, opt);
-    const std::set<int> cornerSet(corners.begin(), corners.end());
+    if (loops.empty() || corners.size() != loops.size())
+        throw std::runtime_error("layout needs one corner list per boundary loop");
+    Region R;
+    R.loops = loops;
+    for (size_t l = 0; l < loops.size(); ++l)
+    {
+        R.arc.emplace_back(loops[l]);
+        R.corners.emplace_back(corners[l].begin(), corners[l].end());
+        R.bidx.push_back(boundaryIndices(loops[l], R.arc[l], startVertices(R.arc[l], corners[l]), opt));
+        R.pts.push_back(loops[l].pts);
+        R.polygons.emplace_back();
+        for (int i : R.bidx[l]) R.polygons[l].push_back(loops[l].pts[i]);
+    }
 
     // Add inward points only where a steep boundary vertex ended up in a single quad, then retry.
-    std::set<int> forced;
-    std::vector<int> failed;
+    std::set<std::pair<int, int>> forced;
+    std::vector<std::pair<int, int>> failed;
     for (;;)
     {
-        QuadLayout L = layoutAttempt(loop, arc, bidx, cornerSet, opt, forced, failed);
+        QuadLayout L = layoutAttempt(R, opt, forced, failed);
         const size_t before = forced.size();
         forced.insert(failed.begin(), failed.end());
         if (failed.empty())
             return L;
         if (forced.size() == before)
         {
-            const Point2 & p = loop.pts[failed.front()];
+            const Point2 & p = loops[failed.front().first].pts[failed.front().second];
             throw std::runtime_error("degenerate patch corner at boundary point (" + std::to_string(p[0]) + ", " +
                                      std::to_string(p[1]) + "); try a larger --max-boundary-angle or another --patch-size");
         }
     }
+}
+
+QuadLayout buildQuadLayout(const Polyline & loop, const std::vector<int> & corners, const LayoutOptions & opt)
+{
+    return buildQuadLayout(std::vector<Polyline>{loop}, std::vector<std::vector<int>>{corners}, opt);
 }
 
 } // namespace p2s

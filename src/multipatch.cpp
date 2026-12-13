@@ -40,9 +40,9 @@ double maxDistance(const gsBSpline<> & c, const Polyline & line)
     return worst;
 }
 
-double trimOf(const PatchOptions & opt, int loopIndex)
+double trimOf(const PatchOptions & opt, int loop, int loopIndex)
 {
-    const auto it = opt.trim.find(loopIndex);
+    const auto it = opt.trim.find({loop, loopIndex});
     return it == opt.trim.end() ? 0 : it->second;
 }
 
@@ -173,12 +173,18 @@ PatchResult buildSinglePatch(const Polyline & loop, const std::vector<int> & cor
     const std::vector<Polyline> full = splitAtCorners(loop, corners);
     std::vector<Polyline> sides;
     for (size_t i = 0; i < full.size(); ++i)
-        sides.push_back(trimmedPiece(full[i], trimOf(opt, corners[i]), trimOf(opt, corners[(i + 1) % corners.size()])));
+        sides.push_back(trimmedPiece(full[i], trimOf(opt, 0, corners[i]), trimOf(opt, 0, corners[(i + 1) % corners.size()])));
     return singlePatch(sides, full, opt);
 }
 
 PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const PatchOptions & opt)
 {
+    return buildMultiPatch(std::vector<Polyline>{loop}, L, opt);
+}
+
+PatchResult buildMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & L, const PatchOptions & opt)
+{
+    const auto trimAt = [&](int v) { return trimOf(opt, L.verts[v].loop, L.verts[v].loopIndex); };
     FitOptions fo = opt.fit;
     fo.fixEnds = true;
     const int p = fo.degree;
@@ -214,11 +220,10 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
         const auto [a, b] = edges[e];
         if (!L.isBoundaryEdge(a, b)) continue;
         onBoundary[e] = 1;
+        const Polyline & loop = loops.at(L.verts[a].loop);
         const int la = L.verts[a].loopIndex, lb = L.verts[b].loopIndex;
-        const int nb = static_cast<int>(L.boundary.size());
-        const int ia = static_cast<int>(std::find(L.boundary.begin(), L.boundary.end(), a) - L.boundary.begin());
-        full[e] = L.boundary[(ia + 1) % nb] == b ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
-        data[e] = trimmedPiece(full[e], trimOf(opt, la), trimOf(opt, lb));
+        full[e] = L.isForwardBoundaryEdge(a, b) ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
+        data[e] = trimmedPiece(full[e], trimAt(a), trimAt(b));
     }
 
     // One symmetric knot vector per class, from the adaptive fits of its boundary edges.
@@ -245,7 +250,7 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
             const FitResult r = fitCurveWithKnots(data[e], kv, fo);
             curve[e] = r.curve;
             res.sideMaxErr.push_back(r.maxErr);
-            if (trimOf(opt, L.verts[edges[e].first].loopIndex) > 0 || trimOf(opt, L.verts[edges[e].second].loopIndex) > 0)
+            if (trimAt(edges[e].first) > 0 || trimAt(edges[e].second) > 0)
                 res.trimDev = std::max(res.trimDev, maxDistance(r.curve, full[e]));
         }
         else
