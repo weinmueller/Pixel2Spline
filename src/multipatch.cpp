@@ -363,7 +363,7 @@ PatchResult buildRepairedMultiPatch(const std::vector<Polyline> & loops, const s
 {
     PatchResult res = repairRounds(loops, corners, lopt, popt, L, maxRounds);
     res.patchSize = lopt.patchSize;
-    if (res.minDetJ > 0 || lopt.patchSize > 0 || loops.size() < 2)
+    if (lopt.patchSize > 0 || loops.size() < 2 || (res.minDetJ > 0 && lopt.coarsen == Coarsen::None))
         return res;
     LayoutOptions auto_ = lopt;
     for (size_t l = 1; l < loops.size(); ++l)
@@ -371,7 +371,10 @@ PatchResult buildRepairedMultiPatch(const std::vector<Polyline> & loops, const s
     QuadLayout L2;
     PatchResult res2 = repairRounds(loops, corners, auto_, popt, L2, maxRounds);
     res2.patchSize = auto_.patchSize;
-    if (res2.minDetJ <= res.minDetJ)
+    // Coarsened: a valid layout from the hole diameter may also have fewer patches.
+    const bool better = res.minDetJ > 0 ? res2.minDetJ > 0 && res2.mp.nPatches() < res.mp.nPatches()
+                                        : res2.minDetJ > res.minDetJ;
+    if (!better)
         return res;
     L = L2;
     return res2;

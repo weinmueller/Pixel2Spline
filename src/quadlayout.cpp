@@ -74,6 +74,18 @@ double edgeTurn(const Polyline & loop, int a, int b, int window)
     return std::abs(std::atan2(ux * vy - uy * vx, ux * vx + uy * vy)) * 180.0 / M_PI;
 }
 
+// The loop piece a -> b deviates from its chord by more than opt.maxSagitta times its length, or turns
+// by more than opt.maxEdgeTurn.
+bool tooCurved(const Polyline & loop, int a, int b, const LayoutOptions & opt)
+{
+    const int n = static_cast<int>(loop.pts.size());
+    const double chord = dist(loop.pts[a], loop.pts[b]);
+    double dev = 0;
+    for (int i = (a + 1) % n; i != b; i = (i + 1) % n)
+        dev = std::max(dev, segmentDistance(loop.pts[i], loop.pts[a], loop.pts[b]));
+    return dev > opt.maxSagitta * chord || edgeTurn(loop, a, b, opt.angleWindow) > opt.maxEdgeTurn;
+}
+
 // Corners, completed to at least 3 start vertices equally spaced by arc length; sorted.
 std::vector<int> startVertices(const ArcLength & arc, std::vector<int> corners)
 {
@@ -103,12 +115,8 @@ std::vector<int> boundaryIndices(const Polyline & loop, const ArcLength & arc, c
     const std::vector<int> & corners = starts;
     std::vector<int> out;
     std::function<void(int, int)> refine = [&](int a, int b) {
-        const double chord = dist(loop.pts[a], loop.pts[b]);
-        double dev = 0;
-        for (int i = (a + 1) % arc.n(); i != b; i = (i + 1) % arc.n())
-            dev = std::max(dev, segmentDistance(loop.pts[i], loop.pts[a], loop.pts[b]));
         const int m = arc.advance(a, 0.5 * arc.forward(a, b));
-        if ((dev > opt.maxSagitta * chord || edgeTurn(loop, a, b, opt.angleWindow) > opt.maxEdgeTurn) && m != a && m != b)
+        if (tooCurved(loop, a, b, opt) && m != a && m != b)
         {
             refine(a, m);
             refine(m, b);
@@ -162,6 +170,7 @@ struct Region
     std::vector<Polyline>            loops;    ///< 0: outer, then holes
     std::vector<ArcLength>           arc;
     std::vector<std::set<int>>       corners;  ///< detected corners per loop
+    std::vector<std::set<int>>       pinned;   ///< corners and extra vertices per loop (never collapsed)
     std::vector<std::vector<int>>    bidx;     ///< boundary vertex loop indices per loop
     std::vector<std::vector<Point2>> pts;      ///< loop points per loop
     std::vector<std::vector<Point2>> polygons; ///< boundary polygon per loop
@@ -371,6 +380,16 @@ Polyline loopPiece(const Polyline & loop, int i, int j)
 namespace
 {
 
+// Boundary vertex that must not be the corner between two boundary edges of one quad. Detected corners
+// only from 180 degrees on: below that, a single quad there is valid by choice of the corner.
+bool steepVertex(const Region & R, const LayoutOptions & opt, const LayoutVertex & v)
+{
+    if (v.loop < 0)
+        return false;
+    const double limit = R.corners[v.loop].count(v.loopIndex) ? std::max(opt.maxBoundaryAngle, 180.0) : opt.maxBoundaryAngle;
+    return boundaryAngle(R.loops[v.loop], v.loopIndex, opt.angleWindow) > limit;
+}
+
 // One layout attempt; inward points at the forced boundary vertices. Returns in failed the
 // (loop, loop index) of steep boundary vertices that ended up in a single quad, in splits the
 // (loop, loop index of the start) of the boundary edges of unpaired triangles.
@@ -391,15 +410,7 @@ QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std:
         L.verts.push_back({mesh.pts[L.verts.size()], -1, -1});
     sortBoundary(L, R.loops.size());
     L.triangles = static_cast<int>(mesh.tris.size());
-    // Boundary vertices that must not be the corner between two boundary edges of one quad. Detected
-    // corners only from 180 degrees on: below that, a single quad there is valid by choice of the corner.
-    const auto steep = [&](int v) {
-        const int l = L.verts[v].loop, i = L.verts[v].loopIndex;
-        if (l < 0)
-            return false;
-        const double limit = R.corners[l].count(i) ? std::max(opt.maxBoundaryAngle, 180.0) : opt.maxBoundaryAngle;
-        return boundaryAngle(R.loops[l], i, opt.angleWindow) > limit;
-    };
+    const auto steep = [&](int v) { return steepVertex(R, opt, L.verts[v]); };
 
     // 2. Pair adjacent triangles into quads (matching or greedy by quad quality).
     std::map<EdgeKey, std::vector<int>> edgeTris;
@@ -717,6 +728,252 @@ QuadLayout layoutAttempt(const Region & R, const LayoutOptions & opt, const std:
     return L;
 }
 
+// Quad strip: quads connected through opposite edges, and the crossed edges (rungs).
+struct Strip
+{
+    std::vector<int>     quads;
+    std::vector<EdgeKey> rungs;
+    bool                 simple = true; ///< false if the strip crosses itself
+};
+
+std::vector<Strip> strips(const QuadLayout & L)
+{
+    const int nq = static_cast<int>(L.quads.size());
+    std::map<EdgeKey, std::vector<int>> edgeQuads;
+    for (int k = 0; k < nq; ++k)
+        for (int i = 0; i < 4; ++i) edgeQuads[key(L.quads[k][i], L.quads[k][(i + 1) % 4])].push_back(k);
+    const auto edge = [&](int k, int s) { return key(L.quads[k][s % 4], L.quads[k][(s + 1) % 4]); };
+    std::vector<std::array<char, 2>> seen(nq, {0, 0});
+    std::vector<Strip> out;
+    for (int k0 = 0; k0 < nq; ++k0)
+        for (int d = 0; d < 2; ++d)
+        {
+            if (seen[k0][d])
+                continue;
+            Strip S;
+            std::set<int> in = {k0};
+            seen[k0][d] = 1;
+            // Walks from k0 out through edge s0; returns true if the strip closes at k0.
+            const auto walk = [&](int s0, std::vector<int> & qs, std::vector<EdgeKey> & rs) {
+                for (int cur = k0, s = s0;;)
+                {
+                    const EdgeKey e = edge(cur, s);
+                    rs.push_back(e);
+                    int next = -1;
+                    for (int m : edgeQuads.at(e)) if (m != cur) next = m;
+                    if (next < 0)
+                        return false;
+                    int t = 0;
+                    while (edge(next, t) != e) ++t;
+                    if (next == k0 && t % 2 == d)
+                        return true;
+                    if (in.count(next) || static_cast<int>(qs.size()) > nq)
+                    {
+                        S.simple = false;
+                        return false;
+                    }
+                    in.insert(next);
+                    seen[next][t % 2] = 1;
+                    qs.push_back(next);
+                    cur = next;
+                    s = t + 2;
+                }
+            };
+            std::vector<int> fwd, bwd;
+            std::vector<EdgeKey> rf, rb;
+            const bool closed = walk(d + 2, fwd, rf);
+            if (!closed && S.simple)
+                walk(d, bwd, rb);
+            S.quads.assign(bwd.rbegin(), bwd.rend());
+            S.quads.push_back(k0);
+            S.quads.insert(S.quads.end(), fwd.begin(), fwd.end());
+            S.rungs.assign(rb.rbegin(), rb.rend());
+            S.rungs.insert(S.rungs.end(), rf.begin(), rf.end());
+            out.push_back(std::move(S));
+        }
+    return out;
+}
+
+// Quads below the quality threshold and the worst quality.
+std::pair<int, double> lowQuality(const QuadLayout & L, double threshold)
+{
+    int low = 0;
+    double worst = 1;
+    for (const auto & q : L.quads)
+    {
+        const double v = quadQuality({L.verts[q[0]].p, L.verts[q[1]].p, L.verts[q[2]].p, L.verts[q[3]].p});
+        low += v < threshold;
+        worst = std::min(worst, v);
+    }
+    return {low, worst};
+}
+
+// Collapses the strip: the ends of every rung merge, its quads vanish. False (and N unspecified) if
+// that is not admissible: the region would be pinched, a pinned vertex merged with another boundary
+// vertex, a merged boundary edge too curved, a quad non-convex or worse than before, or a steep
+// boundary vertex left in a single quad.
+bool collapseStrip(const Region & R, const LayoutOptions & opt, const QuadLayout & L, const Strip & S, QuadLayout & N)
+{
+    if (!S.simple)
+        return false;
+    const int nv = static_cast<int>(L.verts.size());
+    std::vector<int> parent(nv);
+    for (int v = 0; v < nv; ++v) parent[v] = v;
+    std::function<int(int)> find = [&](int v) { return parent[v] == v ? v : parent[v] = find(parent[v]); };
+    for (const EdgeKey & e : S.rungs) parent[find(e.first)] = find(e.second);
+    const std::set<EdgeKey> rungs(S.rungs.begin(), S.rungs.end());
+    std::map<int, std::vector<int>> members;
+    for (int v = 0; v < nv; ++v) members[find(v)].push_back(v);
+
+    const auto pinned = [&](int v) { return L.verts[v].loop >= 0 && R.pinned[L.verts[v].loop].count(L.verts[v].loopIndex) > 0; };
+    const auto arcLen = [&](int a, int b) { // forward along the loop of boundary vertices a, b
+        const int l = L.verts[a].loop;
+        return R.arc[l].forward(L.verts[a].loopIndex, L.verts[b].loopIndex);
+    };
+    const auto loopStep = [&](int v, int dir) {
+        const std::vector<int> & bl = L.boundary[L.verts[v].loop];
+        const int n = static_cast<int>(bl.size());
+        const int k = static_cast<int>(std::find(bl.begin(), bl.end(), v) - bl.begin());
+        return bl[((k + dir) % n + n) % n];
+    };
+    std::vector<int> rep(nv, -1);
+    std::vector<Point2> pos(nv);
+    for (const auto & [root, vs] : members)
+    {
+        std::vector<int> bnd;
+        for (int v : vs) if (L.verts[v].loop >= 0) bnd.push_back(v);
+        int r = vs.front();
+        Point2 p = L.verts[r].p;
+        if (bnd.size() > 2)
+            return false;
+        if (bnd.size() == 2)
+        {
+            int a = bnd[0], b = bnd[1];
+            if (!rungs.count(key(a, b)) || !L.isBoundaryEdge(a, b) || (pinned(a) && pinned(b)))
+                return false; // pinches the region or removes a pinned vertex
+            if (!L.isForwardBoundaryEdge(a, b)) std::swap(a, b);
+            if (L.boundary[L.verts[a].loop].size() <= 3)
+                return false;
+            // Keep the pinned one, else the one that leaves the more even boundary edges.
+            const int pa = loopStep(a, -1), nb = loopStep(b, 1);
+            const bool keepA = pinned(a) || (!pinned(b) && std::max(arcLen(pa, a), arcLen(a, nb)) <= std::max(arcLen(pa, b), arcLen(b, nb)));
+            r = keepA ? a : b;
+            p = L.verts[r].p;
+        }
+        else if (bnd.size() == 1)
+        {
+            r = bnd[0];
+            p = L.verts[r].p;
+        }
+        else if (vs.size() > 1)
+        {
+            p = {0, 0};
+            for (int v : vs) { p[0] += L.verts[v].p[0] / vs.size(); p[1] += L.verts[v].p[1] / vs.size(); }
+        }
+        for (int v : vs) rep[v] = r;
+        pos[r] = p;
+    }
+
+    // New vertices and quads.
+    std::vector<int> index(nv, -1);
+    N = QuadLayout();
+    N.triangles = L.triangles;
+    N.paired = L.paired;
+    for (int v = 0; v < nv; ++v)
+        if (rep[v] == v)
+        {
+            index[v] = static_cast<int>(N.verts.size());
+            N.verts.push_back({pos[v], L.verts[v].loop, L.verts[v].loopIndex});
+        }
+    std::vector<char> removed(L.quads.size(), 0);
+    for (int k : S.quads) removed[k] = 1;
+    std::vector<int> count(N.verts.size(), 0);
+    std::map<std::pair<int, int>, int> directed;
+    for (size_t k = 0; k < L.quads.size(); ++k)
+    {
+        if (removed[k])
+            continue;
+        std::array<int, 4> q;
+        for (int i = 0; i < 4; ++i) q[i] = index[rep[L.quads[k][i]]];
+        for (int i = 0; i < 4; ++i)
+        {
+            if (q[i] == q[(i + 1) % 4] || q[i] == q[(i + 2) % 4])
+                return false;
+            if (++directed[{q[i], q[(i + 1) % 4]}] > 1)
+                return false; // two quads on the same side of an edge
+            ++count[q[i]];
+        }
+        N.quads.push_back(q);
+    }
+    if (std::find(count.begin(), count.end(), 0) != count.end())
+        return false;
+    sortBoundary(N, R.loops.size());
+
+    // Edges in one quad are exactly the boundary edges, run forward; changed ones obey the boundary rules.
+    std::set<std::pair<int, int>> before; // (loop index a, loop index b) of the old boundary edges
+    for (const std::vector<int> & bl : L.boundary)
+        for (size_t k = 0; k < bl.size(); ++k)
+            before.insert({L.verts[bl[k]].loopIndex, L.verts[bl[(k + 1) % bl.size()]].loopIndex});
+    size_t single = 0, nb = 0;
+    for (const auto & [e, n] : directed)
+        single += !directed.count({e.second, e.first});
+    for (size_t l = 0; l < N.boundary.size(); ++l)
+    {
+        const std::vector<int> & bl = N.boundary[l];
+        if (bl.size() < 3)
+            return false;
+        nb += bl.size();
+        for (size_t k = 0; k < bl.size(); ++k)
+        {
+            const int a = bl[k], b = bl[(k + 1) % bl.size()];
+            if (!directed.count({a, b}) || directed.count({b, a}))
+                return false;
+            const int ia = N.verts[a].loopIndex, ib = N.verts[b].loopIndex;
+            if (!before.count({ia, ib}) && tooCurved(R.loops[l], ia, ib, opt))
+                return false;
+        }
+    }
+    if (single != nb)
+        return false;
+
+    // Smoothing, convexity, quality, steep boundary vertices.
+    smooth(N, opt.smoothIter);
+    for (const auto & q : N.quads)
+        if (!convex(N, q))
+            return false;
+    for (size_t v = 0; v < N.verts.size(); ++v)
+        if (count[v] < 2 && steepVertex(R, opt, N.verts[v]))
+            return false;
+    const auto [lowL, worstL] = lowQuality(L, opt.minCollapseQuality);
+    const auto [lowN, worstN] = lowQuality(N, opt.minCollapseQuality);
+    return lowN <= lowL && worstN >= std::min(worstL, opt.minCollapseQuality);
+}
+
+// Collapses admissible strips, longest first, until none is left.
+QuadLayout collapseChords(const Region & R, const LayoutOptions & opt, QuadLayout L)
+{
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        std::vector<Strip> all = strips(L);
+        std::stable_sort(all.begin(), all.end(), [](const Strip & a, const Strip & b) { return a.quads.size() > b.quads.size(); });
+        QuadLayout N;
+        for (const Strip & S : all)
+            if (collapseStrip(R, opt, L, S, N))
+            {
+                L = std::move(N);
+                changed = true;
+                break;
+            }
+    }
+    return L;
+}
+
+QuadLayout coarsen(const Region & R, const LayoutOptions & opt, QuadLayout L)
+{
+    return opt.coarsen == Coarsen::Chords ? collapseChords(R, opt, std::move(L)) : L;
+}
+
 } // namespace
 
 QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
@@ -730,6 +987,8 @@ QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vecto
     {
         R.arc.emplace_back(loops[l]);
         R.corners.emplace_back(corners[l].begin(), corners[l].end());
+        R.pinned.push_back(R.corners[l]);
+        if (l < extra.size()) R.pinned[l].insert(extra[l].begin(), extra[l].end());
         R.bidx.push_back(boundaryIndices(loops[l], R.arc[l], startVertices(R.arc[l], corners[l]), opt));
         if (l < extra.size() && !extra[l].empty())
         {
@@ -785,7 +1044,7 @@ QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vecto
 
     std::vector<std::pair<int, int>> splits;
     if (opt.pairing == Pairing::Greedy)
-        return attempt(opt, splits);
+        return coarsen(R, opt, attempt(opt, splits));
 
     // Matching: split the boundary edges of unpaired triangles and match again (a boundary that is
     // subdivided too coarsely for a perfect matching, e.g. a ring with fewer vertices inside than
@@ -830,7 +1089,7 @@ QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vecto
     }
     if (!found)
         throw std::runtime_error(error);
-    return best;
+    return coarsen(R, opt, std::move(best));
 }
 
 QuadLayout buildQuadLayout(const Polyline & loop, const std::vector<int> & corners, const LayoutOptions & opt)

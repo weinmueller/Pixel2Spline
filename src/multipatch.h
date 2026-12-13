@@ -41,9 +41,10 @@ PatchResult buildSinglePatch(const Polyline & loop, const std::vector<int> & cor
 PatchResult buildMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & layout, const PatchOptions & opt);
 
 /// Layout and multipatch; folded patches (det J <= 0) are repaired by splitting their boundary
-/// edges (with at least 8 loop points) and rebuilding, at most maxRounds times. If patches stay
-/// folded in a region with holes and lopt.patchSize is 0, the layout is rebuilt with the largest
-/// hole diameter as patch size. Returns the result with the largest min det J; layout receives its layout.
+/// edges (with at least 8 loop points) and rebuilding, at most maxRounds times. In a region with holes
+/// and lopt.patchSize 0, the layout is also rebuilt with the largest hole diameter as patch size if
+/// patches stay folded or the layout is coarsened. Returns the valid result with the fewest patches,
+/// else the one with the largest min det J; layout receives its layout.
 PatchResult buildRepairedMultiPatch(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
                                     const LayoutOptions & lopt, const PatchOptions & popt, QuadLayout & layout,
                                     int maxRounds = 5);
