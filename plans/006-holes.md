@@ -20,7 +20,7 @@ Non-goals: holes in **outline** mode (several nested strokes); holes touching ea
 
 ## Steps
 - [x] 1. `src/boundary.{h,cpp}`: `Boundary::holes` (`std::vector<Polyline>`, clockwise, y up); trace the border of each enclosed white component with at least `minHoleArea` pixels (default 0.5 % of black area, at least 10 px); smaller holes are filled. Auto mode: outline only if the black component is **thin relative to what it encloses** (mean stroke width = black area / skeleton length, divided by √(largest enclosed white area), below a threshold chosen from the samples: `quad_outline` ≈ 6 / 105, `weihnachtsbaum` ≈ 20 / 900 must stay outline; a ring with 40 px wall around a 120 px hole, ≈ 40 / 106, must become fill) **and** encloses a large white area; otherwise fill with holes. An absolute width threshold fails: the tree's stroke is ≈ 20 px.
-- [ ] 2. `src/triangulate.{h,cpp}`: `triangulateRegion(outer, holes, steiner)`; holes as constrained edges, `eraseOuterTrianglesAndHoles`. Keep `triangulatePolygon` as a wrapper.
+- [x] 2. `src/triangulate.{h,cpp}`: `triangulateRegion(outer, holes, steiner)`; holes as constrained edges, `eraseOuterTrianglesAndHoles`. Keep `triangulatePolygon` as a wrapper.
 - [ ] 3. `src/quadlayout.{h,cpp}`: input `std::vector<Polyline> loops` (+ corners per loop); `edgeTurn`, `boundaryAngle` per loop; `LayoutVertex::loop` next to `loopIndex`; `QuadLayout::boundary` per loop; `isBoundaryEdge`, boundary split (step 4), steep vertex rule, inward points and Steiner point filter (`inside outer && outside all holes`, distance to all loops) per loop. Loops with < 3 corners: 3 arc-length-equidistant start points.
 - [ ] 4. `src/multipatch.{h,cpp}`: `buildMultiPatch(loops, layout, opt)`; boundary edge data via `loopPiece` of the edge's loop; `PatchOptions::trim` keyed by (loop, index).
 - [ ] 5. `src/main.cpp`: corners per loop; pass holes; single-patch path only without holes; report `N holes`; CLI `--min-hole` (pixels).
@@ -30,6 +30,7 @@ Non-goals: holes in **outline** mode (several nested strokes); holes touching ea
 
 ### Deviations
 - Step 1: threshold 0.15 on (black area / skeleton pixels) / √(largest enclosed white area), applied when that area is ≥ 20 % of the black area. Measured: `closed_curve` 0.030, `quad_outline` 0.036, `weihnachtsbaum` 0.029, 6 px ring 0.040 (outline); 40 px ring 0.42, plate with holes 0.72 (fill). The former "ambiguous" error (enclosed ratio 2–20 %) is gone: such regions are fills with holes. Small holes are not traced rather than filled in the image; a forced `--region fill` on an outline drawing now yields its interior as a hole. `extractBoundary` takes `minHoleArea` (negative: auto).
+- Step 2: holes are inserted loop by loop, so an intersection error names the hole; hole orientation does not matter to CDT. `test_triangulate` part of step 7 done with it.
 
 ## Risks
 | Risk | Mitigation |
