@@ -57,21 +57,37 @@ Scale: `L` from a scale measurement over all samples (plan 008): corner counts a
 
 ## Multipatch layout (not 4 corners, or `--patch-size`)
 
-Plans: `plans/003-triangulation-multipatch.md`, `plans/005-boundary-vertex-valence.md`, `plans/006-holes.md`. Files: `src/triangulate.*` (CDT wrapper), `src/quadlayout.*`, `buildMultiPatch` and `buildRepairedMultiPatch` in `src/multipatch.cpp`. Every step works per loop (`LayoutVertex::loop`, `QuadLayout::boundary` per loop); a region with holes always uses the layout, never the single patch.
+Plans: `plans/003-triangulation-multipatch.md`, `plans/005-boundary-vertex-valence.md`, `plans/006-holes.md`, `plans/010-perfect-triangle-matching.md`. Files: `src/triangulate.*` (CDT wrapper), `src/matching.*`, `src/quadlayout.*`, `buildMultiPatch` and `buildRepairedMultiPatch` in `src/multipatch.cpp`. Every step works per loop (`LayoutVertex::loop`, `QuadLayout::boundary` per loop); a region with holes always uses the layout, never the single patch.
 
 1. **Boundary vertices**: corners (a loop with < 3 corners is completed to 3 start vertices: thirds of the arc length, or the midpoint of the longer arc for 2 corners); with `--patch-size h` each side split into `round(len/h)` equal arc-length pieces; pieces deviating from their chord by more than 0.2 × chord, or whose end tangents (chords over `w` points into the piece) differ by more than `--max-edge-turn` (90°, catches hooks the sagitta misses), are halved recursively.
 2. **Steiner points** (only with `h > 0`): grid of spacing `h` inside the outer loop and outside all holes, at least `0.6 h` from every loop.
 3. **Triangulation**: constrained Delaunay (vendored CDT 2.1.0, `external/CDT/`), hole polygons inserted loop by loop (an intersection error names the hole), outer and hole triangles erased. G+Smo has no usable alternative (`gsSurfMeshTopology::triangulate` fans faces; `gsPlanarDomain::toMesh` is a partly disabled scan-line mesher).
-4. **Pairing**: greedy by quad quality (worst corner angle deviation from 90°; non-convex quads rejected). Also rejected: quads whose two boundary edges meet at a steep boundary vertex (see below).
-5. **Conforming split**: all edges of unpaired triangles are marked; marks propagate to the opposite edge of every quad until stable. Triangle → 3 quads (centroid + edge midpoints), quad → 2 or 4 quads. Boundary midpoints lie on the loop (half arc length).
+4. **Pairing** (`--pairing`, see below): candidate quads are adjacent triangle pairs with quad quality > 0 (worst corner angle deviation from 90°; non-convex quads rejected), except quads whose two boundary edges meet at a steep boundary vertex (see below).
+5. **Conforming split**: each unpaired triangle gets one split interior edge (→ 1 quad `a, m, b, c`; the 180° at `m` disappears in smoothing, which pulls `m` towards its neighbours `a`, `b` and the next chord vertex, away from `c`) or three (→ 3 quads around the centroid). Splits propagate to the opposite edge of every quad (a chord) until stable; a triangle hit on two edges gets the third as well. Quad → 2 or 4 quads. The chord per triangle is chosen to minimize the quad count: greedy (chords between two triangles first, or by split quads per triangle; the better one), then single changes while the count drops. Boundary midpoints lie on the loop (half arc length).
 6. **Smoothing**: Jacobi-Laplace on interior vertices; an iteration that makes any quad non-convex is reverted (area > 0 was not enough: a non-convex straight quad folds).
-7. **Curves**: edges opposite in a quad form classes (union-find); one knot vector per class = merge of the adaptive fits of its boundary edges, made **symmetric** (mirrored breakpoints), so reversing an edge keeps its knot vector. Boundary edges are refitted on it with fixed ends (a piece with fewer than 4 × coefficients points, or fewer than 4 per smallest span, is first resampled by arc length: otherwise the system is rank deficient and the QR solve returns wild control points, plan 007), interior edges are straight lines (control points at Greville abscissae).
+7. **Curves**: edges opposite in a quad form classes (union-find); one knot vector per class = merge of the adaptive fits of its boundary edges, made **symmetric** (mirrored breakpoints), so reversing an edge keeps its knot vector. Boundary edges are refitted on it with fixed ends (a piece with fewer than 4 × coefficients points, or fewer than 4 per smallest span, is first resampled by arc length: otherwise the system is rank deficient and the QR solve returns wild control points, plan 007), interior edges are straight lines (control points at Greville abscissae). Merging and symmetrizing can miss the tolerance on a boundary edge (tree z0 with 11 patches: 1.06 px); then its class is fitted again with 0.7 × the tolerance, up to 5 rounds (plan 010).
 8. **Patches**: one `gsCoonsPatch` per quad (west `v0→v3`, east `v1→v2`, south `v0→v1`, north `v3→v2`); shared edges use the same curve, so neighbours conform exactly.
 9. **Fold repair** (`buildRepairedMultiPatch`, plan 006): the layout uses straight chords, the patches the curved boundary. On a concave boundary (holes) the arc bulges into the quad; a thin quad there folds. Every boundary edge (≥ 8 loop points) of a folded patch is halved and the layout rebuilt, up to 5 rounds; the best result is kept. If patches stay folded in a region with holes and `--patch-size` is 0 (slivers between holes and outer loop without Steiner points), the layout is rebuilt with the largest hole's equivalent diameter as patch size, reported in the `layout` line.
 
 **Steep boundary vertices** (plan 005): the true corner angle of a quad at a boundary vertex whose two quad edges are both boundary edges is the loop's interior angle there (`boundaryAngle`, chords over `--corner-window` points), not the chord angle used by the quality. Smooth boundary points have ≈ 180° (concave: > 180°), so a single quad there has det J ≈ 0 or < 0 at that patch corner, fixed by the boundary: no barrier mode can repair it. Rule: a non-corner boundary vertex with angle > `--max-boundary-angle` (150°), or a detected corner with angle > 180°, lies in ≥ 2 quads (a corner below 180° may be a single-quad corner by choice). Ensured by the pairing rejection and, only where a vertex still ends in one quad (ear tip of the triangulation), by one inward Steiner point (0.5 × shorter adjacent boundary edge along the inward normal of the windowed tangent; skipped unless inside loop and chord polygon and away from both and from other inward points) and a retry; still failing → error. Unaffected layouts stay identical.
 
-Pentagon, no patch size: 3 triangles, 1 pair → 5 quads. With a patch size close to the region size, the pentagon gets 5 quads around the centre.
+**Pairing by matching** (plan 010, default `--pairing matching`): maximum-cardinality matching of maximum total quality on the dual graph (port of van Rantwijk's `mwmatching`, Edmonds' blossom algorithm, O(n³); weights `1 + round(10⁶ · quality)`, doubled internally so the dual updates stay integer). 4000 triangles take 0.26 s. Additions:
+- **Parity**: triangles = boundary vertices + 2 · interior vertices + 2 · holes − 2, so an odd number of boundary vertices gets one more at the arc-length middle of the longest boundary edge (pentagon: 6 boundary vertices, 4 triangles → 2 quads).
+- **Refinement**: the unpaired triangles mostly come from the steep-vertex rule, not from the graph (the full dual graph had a perfect matching on all samples): two triangles meeting at a smooth boundary vertex cannot form a quad, so the boundary subdivisions must fit together, e.g. a ring needs about as many vertices inside as outside. For each unpaired triangle with a boundary edge, one boundary edge is split: its own, or, if its apex lies on a boundary, the apex's neighbouring edge nearer to it (that side is too coarse). Then the layout is rebuilt, up to `LayoutOptions::refineRounds` (6) rounds, stopping after two rounds without improvement. Splitting its own edge rarely helps (CDT creates new fans); the apex rule solves rings (annulus z40: 34 → 18 quads, no triangle left).
+- The greedy layout is a candidate too; the layout with the fewest quads wins.
+
+Patch counts (z = `--patch-size`; greedy with 3-split before plan 010 / greedy with chord split / matching):
+
+| Sample | z | before | greedy | matching |
+|---|---|---|---|---|
+| plate_holes | 40 | 69 | 36 | 31 |
+| l_shape_hole | 0 | 34 | 43 | 14 |
+| annulus | 40 | 45 | 34 | 18 |
+| weihnachtsbaum | 40 | 1775 | 830 | 741 |
+| weihnachtsbaum | 80 | 446 | 235 | 194 |
+| wal (`-b 255 --smooth 14`) | 80 | 194 | 105 | 78 |
+
+The tree keeps 66 of 908 triangles unpaired at z40 (non-convex or steep pairs at the jagged outline); their chords cause most of the remaining patches. Min det J rose on all samples (fewer thin split quads).
 
 ## Barrier optimization
 
@@ -84,6 +100,6 @@ Pentagon, no patch size: 3 triangles, 1 pair → 5 quads. With a patch size clos
 - Holes in outline mode (nested strokes) are not supported. Contours that touch themselves in a single pixel or run through one-pixel-wide parts are rejected (plan 009); `--smooth` resolves them only by changing the shape.
 - Fold repair only splits boundary edges; a fold away from the boundary or in a region without holes at `--patch-size 0` is reported, not repaired.
 - The fold in `curved_region.png --patch-size 80` (plan 003) was attributed to a straight interior edge next to a concave boundary edge; the real cause was a steep boundary vertex in a single quad (fixed in plan 005).
-- Leftover triangles cascade splits through quad strips: more patches than necessary.
+- Leftover triangles still split one chord each (tree z40: 741 patches for 908 triangles). Quad strip (chord) removal is not implemented.
 - Fill/outline detection uses fixed thresholds (`0.2`, `0.15`); a thick outline drawing may be taken for a filled ring (`--region outline`).
 - Rounded corners are cut to a kink (plan 008): the boundary deviates there by up to a few pixels (`corner trim`). Treating a rounded tip as smooth (≥ 2 quads, no deviation) is not implemented.

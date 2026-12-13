@@ -131,13 +131,14 @@ int main()
         CHECK(e <= 1.0);
     checkConforming(l.mp);
 
-    // Pentagon image: 5 patches around inner vertices, valid also after barrier optimization.
+    // Pentagon image: a sixth boundary vertex (even triangle count) gives 2 patches, valid also after
+    // barrier optimization.
     const p2s::BinaryImage pimg = p2s::loadBinaryImage(P2S_DATA_DIR "/pentagon.png");
     for (bool barrier : {false, true})
     {
         const p2s::PatchResult pr = regionToPatches(pimg, 5, 0, barrier);
-        CHECK(pr.mp.nPatches() == 5);
-        CHECK(pr.mp.nBoundary() + 2 * pr.mp.nInterfaces() == 4 * 5);
+        CHECK(pr.mp.nPatches() == 2);
+        CHECK(pr.mp.nBoundary() + 2 * pr.mp.nInterfaces() == 4 * 2);
         CHECK(pr.minDetJ > 0);
         CHECK(pr.barrierApplied == barrier);
         checkConforming(pr.mp);
@@ -181,6 +182,21 @@ int main()
         for (double e : wr.sideMaxErr)
             CHECK(e <= 1.0);
         checkConforming(wr.mp);
+    }
+
+    // Samples without holes at patch sizes 40 and 80 (matching pairing): valid, conforming, fitted.
+    for (const char * name : {"quad_filled", "quad_outline", "l_shape", "pentagon", "curved_region", "weihnachtsbaum"})
+    {
+        const p2s::BinaryImage simg = p2s::loadBinaryImage(std::string(P2S_DATA_DIR) + "/" + name + ".png");
+        for (double z : {40.0, 80.0})
+        {
+            const p2s::PatchResult sr = imageToPatches(simg, z);
+            CHECK(sr.minDetJ > 0);
+            for (double e : sr.sideMaxErr)
+                CHECK(e <= 1.0);
+            CHECK(sr.mp.nBoundary() + 2 * sr.mp.nInterfaces() == 4 * sr.mp.nPatches());
+            checkConforming(sr.mp);
+        }
     }
 
     // Regions with holes, with and without patch size (z 0 on plate_holes needs the automatic

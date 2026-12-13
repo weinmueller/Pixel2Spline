@@ -36,7 +36,8 @@ void checkLayout(const p2s::QuadLayout & L)
         double a = 0;
         for (int i = 0; i < 4; ++i)
         {
-            const auto & p = L.verts[q[i]].p, & r = L.verts[q[(i + 1) % 4]].p;
+            const auto & p = L.verts[q[i]].p, & r = L.verts[q[(i + 1) % 4]].p, & o = L.verts[q[(i + 3) % 4]].p;
+            CHECK((p[0] - o[0]) * (r[1] - o[1]) - (p[1] - o[1]) * (r[0] - o[0]) > 0); // strictly convex
             a += p[0] * r[1] - r[0] * p[1];
             ++uses[{std::min(q[i], q[(i + 1) % 4]), std::max(q[i], q[(i + 1) % 4])}];
         }
@@ -116,17 +117,26 @@ int main()
     CHECK(ll.quads.size() == 2);
     checkLayout(ll);
 
-    // Pentagon: 3 triangles, one pair; the leftover triangle gives 3 quads, the pair is split in 2.
+    // Pentagon, greedy: 3 triangles, one pair; the leftover triangle becomes one quad by splitting its
+    // edge to the pair, which is split in 2 along that chord. Matching: a sixth boundary vertex makes the triangle count even, 2 pairs give 2 quads.
     std::vector<p2s::Point2> pent;
     for (int k = 0; k < 5; ++k)
         pent.push_back({100 * std::sin(2 * M_PI * k / 5), 100 * std::cos(2 * M_PI * k / 5)});
     std::reverse(pent.begin(), pent.end()); // counter-clockwise
     std::vector<int> cp;
     const p2s::Polyline pl = samplePolygon(pent, cp);
+    p2s::LayoutOptions greedy;
+    greedy.pairing = p2s::Pairing::Greedy;
+    const p2s::QuadLayout lg = p2s::buildQuadLayout(pl, cp, greedy);
+    CHECK(lg.triangles == 3);
+    CHECK(lg.paired == 1);
+    CHECK(lg.quads.size() == 3);
+    checkLayout(lg);
     const p2s::QuadLayout lp = p2s::buildQuadLayout(pl, cp, opt);
-    CHECK(lp.triangles == 3);
-    CHECK(lp.paired == 1);
-    CHECK(lp.quads.size() == 5);
+    CHECK(lp.triangles == 4);
+    CHECK(lp.paired == 2);
+    CHECK(lp.quads.size() == 2);
+    CHECK(lp.boundary[0].size() == 6);
     checkLayout(lp);
 
     // With a patch size: Steiner points, still conforming.
@@ -283,6 +293,39 @@ int main()
             CHECK(steep == 0);
         }
         CHECK_THROWS(p2s::buildQuadLayout({outer, square}, {co}, p2s::LayoutOptions()));
+    }
+
+    // Matching against greedy pairing: never more quads (greedy is a candidate), still conforming and
+    // convex. The ring at patch size 80 pairs perfectly with matching, greedy leaves triangles.
+    {
+        std::vector<int> co, ch;
+        const p2s::Polyline outer = samplePolygon({{{0, 0}}, {{300, 0}}, {{300, 300}}, {{0, 300}}}, co);
+        const p2s::Polyline square = samplePolygon({{{40, 40}}, {{40, 120}}, {{120, 120}}, {{120, 40}}}, ch);
+        const p2s::Polyline round = circle(200, 200, 50, true);
+        struct Case { std::vector<p2s::Polyline> loops; std::vector<std::vector<int>> corners; double z; };
+        const std::vector<Case> cases = {{{pl}, {cp}, 60},
+                                         {{l}, {cl}, 40},
+                                         {{outer, square, round}, {co, ch, {}}, 40},
+                                         {{circle(0, 0, 120, false), circle(0, 0, 60, true)}, {{}, {}}, 40}};
+        for (const Case & c : cases)
+        {
+            p2s::LayoutOptions m, g;
+            m.patchSize = g.patchSize = c.z;
+            g.pairing = p2s::Pairing::Greedy;
+            const p2s::QuadLayout lm = p2s::buildQuadLayout(c.loops, c.corners, m);
+            const p2s::QuadLayout lgr = p2s::buildQuadLayout(c.loops, c.corners, g);
+            checkLayout(lm);
+            checkLayout(lgr);
+            CHECK(lm.quads.size() <= lgr.quads.size());
+        }
+        p2s::LayoutOptions m, g;
+        m.patchSize = g.patchSize = 80;
+        g.pairing = p2s::Pairing::Greedy;
+        const p2s::QuadLayout ring = p2s::buildQuadLayout(cases[3].loops, cases[3].corners, m);
+        checkLayout(ring);
+        CHECK(ring.triangles == 2 * ring.paired);
+        CHECK(ring.quads.size() == static_cast<size_t>(ring.paired));
+        CHECK(ring.quads.size() < p2s::buildQuadLayout(cases[3].loops, cases[3].corners, g).quads.size());
     }
     return TEST_RESULT();
 }

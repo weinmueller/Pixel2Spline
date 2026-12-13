@@ -29,11 +29,18 @@ p2s::RegionInput parseInput(const std::string & s)
     throw std::runtime_error("unknown --input '" + s + "' (auto, fill, outline)");
 }
 
+p2s::Pairing parsePairing(const std::string & s)
+{
+    if (s == "matching") return p2s::Pairing::Matching;
+    if (s == "greedy")   return p2s::Pairing::Greedy;
+    throw std::runtime_error("unknown --pairing '" + s + "' (matching, greedy)");
+}
+
 } // namespace
 
 int main(int argc, char * argv[])
 {
-    std::string input, output = "curve", inputMode = "auto";
+    std::string input, output = "curve", inputMode = "auto", pairing = "matching";
     index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 0, minHole = -1;
     real_t tol = 1.0, cornerAngle = 30, patchSize = 0, maxBoundaryAngle = 150, maxEdgeTurn = 90,
            cornerScale = 32, cornerFitTol = 2, smooth = 0;
@@ -60,6 +67,7 @@ int main(int argc, char * argv[])
     cmd.addSwitch("barrier", "Patch mode: optimize the interior with gsBarrierPatch", barrier);
     cmd.addReal("", "max-boundary-angle", "Patch mode, not 4 corners: boundary points with a larger interior angle (degrees) get >= 2 patches", maxBoundaryAngle);
     cmd.addReal("", "max-edge-turn", "Patch mode, not 4 corners: split boundary edges turning more (degrees)", maxEdgeTurn);
+    cmd.addString("", "pairing", "Patch mode, not 4 corners: triangle pairing, matching or greedy", pairing);
     cmd.addReal("z", "patch-size", "Patch mode, not 4 corners: target patch size in pixels (0: corners only)", patchSize);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
@@ -115,10 +123,12 @@ int main(int argc, char * argv[])
                 lopt.maxBoundaryAngle = maxBoundaryAngle;
                 lopt.maxEdgeTurn = maxEdgeTurn;
                 lopt.angleWindow = window;
+                lopt.pairing = parsePairing(pairing);
                 p2s::QuadLayout layout;
                 res = p2s::buildRepairedMultiPatch(loops, corners, lopt, popt, layout);
                 gsInfo << "layout      : " << layout.triangles << " triangles, " << layout.paired
-                       << " pairs -> " << layout.quads.size() << " quads";
+                       << " pairs (" << layout.triangles - 2 * layout.paired << " unpaired) -> "
+                       << layout.quads.size() << " quads";
                 if (res.patchSize != patchSize)
                     gsInfo << " (patch size " << res.patchSize << " px chosen to avoid folds)";
                 gsInfo << "\n";

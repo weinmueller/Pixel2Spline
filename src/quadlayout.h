@@ -9,6 +9,13 @@
 namespace p2s
 {
 
+/// How triangles are paired into quads.
+enum class Pairing
+{
+    Matching, ///< maximum-cardinality matching of maximum quality (Blossom-Quad)
+    Greedy    ///< best quality first
+};
+
 struct LayoutOptions
 {
     double patchSize  = 0;   ///< target edge length in pixels; 0: corners only, no Steiner points
@@ -17,6 +24,8 @@ struct LayoutOptions
     int    smoothIter = 10;  ///< Laplacian smoothing rounds for interior vertices
     double maxBoundaryAngle = 150; ///< non-corner boundary vertices with a larger interior angle (degrees) need >= 2 quads
     int    angleWindow = 8;  ///< loop points on each side for the boundary angle
+    Pairing pairing = Pairing::Matching;
+    int    refineRounds = 6; ///< matching: rounds of splitting boundary edges of unpaired triangles
 };
 
 struct LayoutVertex
@@ -41,8 +50,10 @@ struct QuadLayout
 };
 
 /// Triangulates the region (corners, side subdivisions, Steiner points), pairs triangles into
-/// quads, splits the remaining triangles into 3 quads (and neighbouring quads conformingly)
-/// and smooths interior vertices. loops[0] is the outer loop, the others are holes; the region lies
+/// quads (opt.pairing; Matching keeps the triangle count even with one more boundary vertex if needed
+/// and splits boundary edges of unpaired triangles for up to opt.refineRounds rematches), turns each
+/// remaining triangle into 1 quad (one split edge) or 3 quads, splits quads conformingly along the
+/// chords of the split edges and smooths interior vertices. loops[0] is the outer loop, the others are holes; the region lies
 /// left of every loop. corners[l]: sorted corner indices of loop l; a loop with fewer than 3 corners
 /// starts from 3 points equally spaced by arc length (keeping its corners). Every boundary vertex
 /// with an interior angle above opt.maxBoundaryAngle (corners: above max(opt.maxBoundaryAngle, 180))
