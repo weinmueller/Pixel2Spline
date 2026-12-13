@@ -1,6 +1,6 @@
 # 006 – Holes: multiply connected regions in `--patch`
 
-**Status:** Draft
+**Status:** In progress
 
 Revised 2026-12-10 after plans 007/008; user decisions: auto mode by stroke width, `--min-hole` default 0.5 % / 10 px.
 
@@ -19,7 +19,7 @@ Approach: the region is a list of closed loops, **region on the left of every lo
 Non-goals: holes in **outline** mode (several nested strokes); holes touching each other or the outer contour in a single pixel (non-manifold); the single Coons patch path (4 corners, no `-z`) for regions with holes (they always go through the layout); fewer patches.
 
 ## Steps
-- [ ] 1. `src/boundary.{h,cpp}`: `Boundary::holes` (`std::vector<Polyline>`, clockwise, y up); trace the border of each enclosed white component with at least `minHoleArea` pixels (default 0.5 % of black area, at least 10 px); smaller holes are filled. Auto mode: outline only if the black component is **thin relative to what it encloses** (mean stroke width = black area / skeleton length, divided by √(largest enclosed white area), below a threshold chosen from the samples: `quad_outline` ≈ 6 / 105, `weihnachtsbaum` ≈ 20 / 900 must stay outline; a ring with 40 px wall around a 120 px hole, ≈ 40 / 106, must become fill) **and** encloses a large white area; otherwise fill with holes. An absolute width threshold fails: the tree's stroke is ≈ 20 px.
+- [x] 1. `src/boundary.{h,cpp}`: `Boundary::holes` (`std::vector<Polyline>`, clockwise, y up); trace the border of each enclosed white component with at least `minHoleArea` pixels (default 0.5 % of black area, at least 10 px); smaller holes are filled. Auto mode: outline only if the black component is **thin relative to what it encloses** (mean stroke width = black area / skeleton length, divided by √(largest enclosed white area), below a threshold chosen from the samples: `quad_outline` ≈ 6 / 105, `weihnachtsbaum` ≈ 20 / 900 must stay outline; a ring with 40 px wall around a 120 px hole, ≈ 40 / 106, must become fill) **and** encloses a large white area; otherwise fill with holes. An absolute width threshold fails: the tree's stroke is ≈ 20 px.
 - [ ] 2. `src/triangulate.{h,cpp}`: `triangulateRegion(outer, holes, steiner)`; holes as constrained edges, `eraseOuterTrianglesAndHoles`. Keep `triangulatePolygon` as a wrapper.
 - [ ] 3. `src/quadlayout.{h,cpp}`: input `std::vector<Polyline> loops` (+ corners per loop); `edgeTurn`, `boundaryAngle` per loop; `LayoutVertex::loop` next to `loopIndex`; `QuadLayout::boundary` per loop; `isBoundaryEdge`, boundary split (step 4), steep vertex rule, inward points and Steiner point filter (`inside outer && outside all holes`, distance to all loops) per loop. Loops with < 3 corners: 3 arc-length-equidistant start points.
 - [ ] 4. `src/multipatch.{h,cpp}`: `buildMultiPatch(loops, layout, opt)`; boundary edge data via `loopPiece` of the edge's loop; `PatchOptions::trim` keyed by (loop, index).
@@ -27,6 +27,9 @@ Non-goals: holes in **outline** mode (several nested strokes); holes touching ea
 - [ ] 6. `data/`: `annulus.png` (round ring, no corners on either loop), `plate_holes.png` (rectangle with one round and one square hole), `l_shape_hole.png`.
 - [ ] 7. Tests: `test_boundary` (hole count, orientation, small hole dropped, ring detected as fill), `test_triangulate` (no triangle inside a hole, area = outer − holes), `test_quadlayout` (every hole edge is a boundary edge of exactly one quad), `test_multipatch` (new images: min det J > 0, max boundary error ≤ tol, number of free boundaries in topology = boundary edges).
 - [ ] 8. `.claude/knowledges/region-to-patch.md`: loop convention, hole extraction, new auto-mode criterion; update Limitations.
+
+### Deviations
+- Step 1: threshold 0.15 on (black area / skeleton pixels) / √(largest enclosed white area), applied when that area is ≥ 20 % of the black area. Measured: `closed_curve` 0.030, `quad_outline` 0.036, `weihnachtsbaum` 0.029, 6 px ring 0.040 (outline); 40 px ring 0.42, plate with holes 0.72 (fill). The former "ambiguous" error (enclosed ratio 2–20 %) is gone: such regions are fills with holes. Small holes are not traced rather than filled in the image; a forced `--region fill` on an outline drawing now yields its interior as a hole. `extractBoundary` takes `minHoleArea` (negative: auto).
 
 ## Risks
 | Risk | Mitigation |
@@ -45,4 +48,4 @@ Non-goals: holes in **outline** mode (several nested strokes); holes touching ea
 - [ ] Visual check of the XML output in ParaView/`gsView` for the new images.
 
 ## Open points
-- Stroke-width threshold: derived from the samples in step 1; a thick outline drawing could be mistaken for a filled ring (`--region outline` forces it).
+- Stroke-width threshold 0.15 (step 1); a thick outline drawing could be mistaken for a filled ring (`--region outline` forces it).

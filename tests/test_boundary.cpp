@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cmath>
+#include <string>
 #include <vector>
 
 using p2s::test::blank;
@@ -25,13 +26,23 @@ void checkCorners(const p2s::Polyline & loop, const std::vector<int> & corners,
     }
 }
 
-bool counterClockwise(const p2s::Polyline & loop)
+double signedArea(const p2s::Polyline & loop)
 {
     double area = 0;
     const size_t n = loop.pts.size();
     for (size_t i = 0; i < n; ++i)
         area += loop.pts[i][0] * loop.pts[(i + 1) % n][1] - loop.pts[(i + 1) % n][0] * loop.pts[i][1];
-    return area > 0;
+    return area / 2;
+}
+
+bool counterClockwise(const p2s::Polyline & loop) { return signedArea(loop) > 0; }
+
+// Disc of radius r around (cx, cy), image coordinates.
+void fillDisc(p2s::BinaryImage & img, double cx, double cy, double r, bool v = true)
+{
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x)
+            if (std::hypot(x + 0.5 - cx, y + 0.5 - cy) <= r) img.set(x, y, v);
 }
 
 } // namespace
@@ -45,6 +56,7 @@ int main()
     const p2s::Boundary bf = p2s::extractBoundary(filled, p2s::RegionInput::Auto, 10);
     CHECK(bf.mode == p2s::RegionInput::Fill);
     CHECK(bf.loop.closed);
+    CHECK(bf.holes.empty());
     CHECK(counterClockwise(bf.loop));
     const std::vector<int> cf = p2s::detectCorners(bf.loop, 30, 8);
     checkCorners(bf.loop, cf, {{{40.5, 129.5}}, {{159.5, 129.5}}, {{159.5, 30.5}}, {{40.5, 30.5}}}, 1.0);
@@ -54,12 +66,72 @@ int main()
     fillRect(outline, 46, 36, 154, 124, false);
     const p2s::Boundary bo = p2s::extractBoundary(outline, p2s::RegionInput::Auto, 10);
     CHECK(bo.mode == p2s::RegionInput::Outline);
+    CHECK(bo.holes.empty());
     CHECK(counterClockwise(bo.loop));
     const std::vector<int> co = p2s::detectCorners(bo.loop, 30, 8);
     checkCorners(bo.loop, co, {{{43, 127}}, {{157, 127}}, {{157, 33}}, {{43, 33}}}, 2.0); // skeleton: half-pixel offset + thinning
 
-    // Forced mode overrides detection.
-    CHECK(p2s::extractBoundary(outline, p2s::RegionInput::Fill, 10).mode == p2s::RegionInput::Fill);
+    // Forced mode overrides detection; as a fill the outline has its interior as a hole.
+    {
+        const p2s::Boundary forced = p2s::extractBoundary(outline, p2s::RegionInput::Fill, 10);
+        CHECK(forced.mode == p2s::RegionInput::Fill);
+        CHECK(forced.holes.size() == 1);
+    }
+
+    // Plate with a round hole (r 25), a square hole (40 x 40) and a 3 x 3 hole below the minimum.
+    {
+        p2s::BinaryImage plate = blank(300, 200);
+        fillRect(plate, 20, 20, 280, 180);
+        fillDisc(plate, 90, 100, 25, false);
+        fillRect(plate, 170, 80, 210, 120, false);
+        fillRect(plate, 240, 40, 243, 43, false);
+        const p2s::Boundary bp = p2s::extractBoundary(plate, p2s::RegionInput::Auto, 10);
+        CHECK(bp.mode == p2s::RegionInput::Fill);
+        CHECK(bp.holes.size() == 2);
+        double holeArea = 0;
+        for (const p2s::Polyline & h : bp.holes)
+        {
+            CHECK(h.closed);
+            CHECK(!counterClockwise(h));
+            holeArea -= signedArea(h);
+            for (const auto & p : h.pts) // black pixel centres inside the plate, not on the outer contour
+                CHECK(p[0] > 21 && p[0] < 279 && p[1] > 21 && p[1] < 179
+                      && plate.at(static_cast<int>(p[0]), 200 - 1 - static_cast<int>(p[1])));
+        }
+        // Contours through the black pixel centres around each hole enclose about the hole areas
+        // plus half a pixel ring: pi (25.5)^2 + 41^2.
+        CHECK_NEAR(holeArea, M_PI * 25.5 * 25.5 + 41 * 41, 120);
+        CHECK(p2s::extractBoundary(plate, p2s::RegionInput::Auto, 10, 5).holes.size() == 3);
+        CHECK(p2s::extractBoundary(plate, p2s::RegionInput::Auto, 10, 1700).holes.size() == 1);
+    }
+
+    // Ring with a 40 px wall around a 120 px hole is a filled region with one hole; with a 6 px
+    // wall it is an outline.
+    {
+        p2s::BinaryImage ring = blank(300, 300);
+        fillDisc(ring, 150, 150, 100);
+        fillDisc(ring, 150, 150, 60, false);
+        const p2s::Boundary br = p2s::extractBoundary(ring, p2s::RegionInput::Auto, 10);
+        CHECK(br.mode == p2s::RegionInput::Fill);
+        CHECK(br.holes.size() == 1);
+        CHECK(counterClockwise(br.loop) && !counterClockwise(br.holes[0]));
+
+        p2s::BinaryImage thin = blank(300, 300);
+        fillDisc(thin, 150, 150, 100);
+        fillDisc(thin, 150, 150, 94, false);
+        CHECK(p2s::extractBoundary(thin, p2s::RegionInput::Auto, 10).mode == p2s::RegionInput::Outline);
+    }
+
+    // Sample images keep their mode; filled samples have no holes.
+    for (const char * name : {"quad_filled", "l_shape", "pentagon", "curved_region"})
+    {
+        const p2s::Boundary s = p2s::extractBoundary(
+            p2s::loadBinaryImage(std::string(P2S_DATA_DIR) + "/" + name + ".png"), p2s::RegionInput::Auto, 10);
+        CHECK(s.mode == p2s::RegionInput::Fill && s.holes.empty());
+    }
+    for (const char * name : {"quad_outline", "closed_curve", "weihnachtsbaum"})
+        CHECK(p2s::extractBoundary(p2s::loadBinaryImage(std::string(P2S_DATA_DIR) + "/" + name + ".png"),
+                                   p2s::RegionInput::Auto, 10).mode == p2s::RegionInput::Outline);
 
     // Split: one piece per side, consecutive pieces share their corner.
     const std::vector<p2s::Polyline> sides = p2s::splitAtCorners(bf.loop, cf);

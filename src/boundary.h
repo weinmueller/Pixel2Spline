@@ -12,15 +12,20 @@ enum class RegionInput { Auto, Fill, Outline };
 
 struct Boundary
 {
-    Polyline   loop;                     ///< closed, counter-clockwise, pixel centres, y up
+    Polyline              loop;  ///< outer loop: closed, counter-clockwise, pixel centres, y up
+    std::vector<Polyline> holes; ///< hole loops (fill mode only): closed, clockwise, y up
     RegionInput mode = RegionInput::Fill; ///< detected (or forced) input mode
 };
 
-/// Extracts the closed boundary of the single region in the image.
-/// Fill: outer contour of the largest black component. Outline: centreline of a closed stroke.
-/// Auto: outline if the largest component encloses a large white area.
-/// Throws if the region is ambiguous or the outline is not closed.
-Boundary extractBoundary(const BinaryImage & img, RegionInput mode, int maxSpurLength);
+/// Extracts the closed boundary loops of the single region in the image; the region lies left of
+/// every loop. Fill: outer contour of the largest black component plus the inner contour of every
+/// enclosed white component (4-connected) of at least minHoleArea pixels (negative: 0.5 % of the
+/// black area, at least 10). Outline: centreline of a closed stroke, no holes.
+/// Auto: outline if the component encloses a white area of at least 20 % of its own and its mean
+/// stroke width is below 0.15 times the square root of that area.
+/// Throws if several regions are of similar size or the outline is not closed.
+Boundary extractBoundary(const BinaryImage & img, RegionInput mode, int maxSpurLength,
+                         int minHoleArea = -1);
 
 /// Indices of corners on a closed loop: turning angle over +-window points above angleDeg,
 /// local maxima more than 2 window points apart. Sorted ascending.
