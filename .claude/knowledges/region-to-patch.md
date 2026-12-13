@@ -6,10 +6,19 @@ Background for `pixel2spline --patch`. Plan: `plans/002-pipeline-modules.md`. Cu
 
 | Step | File | Method |
 |---|---|---|
+| Smoothing (optional) | `src/image.cpp` | Gaussian blur of the mask, threshold 0.5 |
 | Boundary | `src/boundary.cpp` | single region → closed loops: outer counter-clockwise, holes clockwise |
 | Corners | `src/boundary.cpp` | turning angle with non-maximum suppression |
 | Sides | `src/fit.cpp` | adaptive fit with fixed ends, refit on shared knot vector |
 | Patch | `src/multipatch.cpp` | `gsCoonsPatch`, optionally `gsBarrierPatch` |
+
+## Preprocessing: mask smoothing
+
+Plan 009, `--smooth σ` (pixels, default 0 = off; both modes): separable Gaussian blur of the 0/1 mask (radius 3σ, outside = background), keep values ≥ 0.5.
+
+- **When**: pixel art and other staircase boundaries. Without it a region that touches itself diagonally in one pixel, or a one-pixel-wide part, makes the filled contour visit a pixel twice; tracing then stops with "touches itself … try --smooth". Staircases also give many corners and folded patches.
+- **Effect of σ**: features narrower than ≈ 2σ vanish, diagonal single-pixel contacts open or merge, notches narrower than ≈ 2σ close, convex corners round with radius ≈ σ. Choose σ about half the art-pixel size or more. `wal.png` (art pixels ≈ 24 px, `-b 255` for the non-white mask): σ 10 keeps the tail notch but leaves a wavy boundary (min det J 41 in the prototype); σ 14 with `-z 80` gives 194 patches, min det J 14, max error 0.7 px.
+- Cost O(pixels · σ): σ 14 takes 0.17 s on `wal.png` (980²), 0.42 s on `weihnachtsbaum.png` (1588²).
 
 ## Boundary
 
@@ -72,7 +81,7 @@ Pentagon, no patch size: 3 triangles, 1 pair → 5 quads. With a patch size clos
 
 ## Limitations
 
-- Holes in outline mode (nested strokes) and holes touching each other or the outer contour in a single pixel (contour visits a pixel twice, CDT reports a duplicate vertex) are not supported.
+- Holes in outline mode (nested strokes) are not supported. Contours that touch themselves in a single pixel or run through one-pixel-wide parts are rejected (plan 009); `--smooth` resolves them only by changing the shape.
 - Fold repair only splits boundary edges; a fold away from the boundary or in a region without holes at `--patch-size 0` is reported, not repaired.
 - The fold in `curved_region.png --patch-size 80` (plan 003) was attributed to a straight interior edge next to a concave boundary edge; the real cause was a steep boundary vertex in a single quad (fixed in plan 005).
 - Leftover triangles cascade splits through quad strips: more patches than necessary.

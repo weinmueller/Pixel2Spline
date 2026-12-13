@@ -36,7 +36,7 @@ int main(int argc, char * argv[])
     std::string input, output = "curve", inputMode = "auto";
     index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 0, minHole = -1;
     real_t tol = 1.0, cornerAngle = 30, patchSize = 0, maxBoundaryAngle = 150, maxEdgeTurn = 90,
-           cornerScale = 32, cornerFitTol = 2;
+           cornerScale = 32, cornerFitTol = 2, smooth = 0;
     bool normalize = false, patch = false, barrier = false;
 
     gsCmdLine cmd("Fits a B-spline curve to the black curve in an image, or (--patch) a B-spline patch "
@@ -47,6 +47,7 @@ int main(int argc, char * argv[])
     cmd.addReal("t", "tol", "Max point distance in pixels", tol);
     cmd.addInt("m", "max-ctrl", "Max number of control points", maxCtrl);
     cmd.addInt("b", "threshold", "Grey value below which a pixel is black (0-255)", threshold);
+    cmd.addReal("", "smooth", "Gaussian smoothing of the black mask before processing (sigma, pixels; 0: off)", smooth);
     cmd.addInt("s", "spur", "Max length of skeleton side branches to prune (pixels)", spur);
     cmd.addSwitch("n", "normalize", "Scale coordinates by 1/max(width, height)", normalize);
     cmd.addSwitch("p", "patch", "Build a planar patch of the region instead of fitting a curve", patch);
@@ -71,6 +72,7 @@ int main(int argc, char * argv[])
     try
     {
         p2s::BinaryImage img = p2s::loadBinaryImage(input, static_cast<int>(threshold));
+        p2s::smoothBinaryImage(img, smooth);
         const real_t scale = normalize ? real_t(1) / std::max(img.width, img.height) : real_t(1);
 
         p2s::FitOptions opt;

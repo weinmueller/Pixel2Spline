@@ -23,4 +23,8 @@ struct BinaryImage
 /// Loads an image file (PNG/JPG/BMP/...) and marks pixels darker than threshold.
 BinaryImage loadBinaryImage(const std::string & path, int threshold = 128);
 
+/// Smooths the mask: separable Gaussian blur (sigma in pixels, radius 3 sigma, outside = background),
+/// then keeps pixels with value >= 0.5. sigma <= 0 leaves the image unchanged.
+void smoothBinaryImage(BinaryImage & img, double sigma);
+
 } // namespace p2s

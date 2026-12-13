@@ -171,6 +171,18 @@ int main()
         checkConforming(tr.mp);
     }
 
+    // Pixel-art whale: non-white mask, smoothed with sigma 14 (plan 009); valid at z 80.
+    {
+        p2s::BinaryImage wal = p2s::loadBinaryImage(P2S_DATA_DIR "/wal.png", 255);
+        CHECK_THROWS(p2s::extractBoundary(wal, p2s::RegionInput::Auto, 10));
+        p2s::smoothBinaryImage(wal, 14);
+        const p2s::PatchResult wr = imageToPatches(wal, 80);
+        CHECK(wr.minDetJ > 0);
+        for (double e : wr.sideMaxErr)
+            CHECK(e <= 1.0);
+        checkConforming(wr.mp);
+    }
+
     // Regions with holes, with and without patch size (z 0 on plate_holes needs the automatic
     // patch size): valid, conforming, boundary fitted; hole edges are free boundaries.
     for (const auto & [name, nHoles] : std::vector<std::pair<const char *, size_t>>{

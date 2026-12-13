@@ -213,5 +213,17 @@ int main()
     CHECK_THROWS(p2s::extractBoundary(two, p2s::RegionInput::Auto, 10));
     CHECK_THROWS(p2s::extractBoundary(blank(50, 50), p2s::RegionInput::Auto, 10));
 
+    // Two squares touching diagonally in one pixel: the contour would visit that pixel twice.
+    {
+        p2s::BinaryImage pinch = blank(120, 120);
+        fillRect(pinch, 10, 10, 60, 60);
+        fillRect(pinch, 60, 60, 110, 110);
+        std::string msg;
+        try { p2s::extractBoundary(pinch, p2s::RegionInput::Fill, 10); }
+        catch (const std::exception & e) { msg = e.what(); }
+        CHECK(msg.find("touches itself") != std::string::npos);
+        CHECK(msg.find("--smooth") != std::string::npos);
+    }
+
     return TEST_RESULT();
 }
