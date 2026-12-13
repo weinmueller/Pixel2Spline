@@ -49,7 +49,45 @@ void checkLayout(const p2s::QuadLayout & L)
         CHECK((n == 1) == L.isBoundaryEdge(e.first, e.second));
         nBoundary += n == 1;
     }
-    CHECK(nBoundary == static_cast<int>(L.boundary.size()));
+    size_t nLoopVerts = 0;
+    for (const std::vector<int> & bl : L.boundary)
+    {
+        nLoopVerts += bl.size();
+        for (size_t k = 0; k < bl.size(); ++k) // consecutive loop vertices bound exactly one quad
+        {
+            const int a = bl[k], b = bl[(k + 1) % bl.size()];
+            CHECK(L.isForwardBoundaryEdge(a, b) && !L.isForwardBoundaryEdge(b, a));
+            CHECK((uses[{std::min(a, b), std::max(a, b)}] == 1));
+        }
+    }
+    CHECK(nBoundary == static_cast<int>(nLoopVerts));
+}
+
+// Sum of the quad areas.
+double layoutArea(const p2s::QuadLayout & L)
+{
+    double s = 0;
+    for (const auto & q : L.quads)
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto & p = L.verts[q[i]].p, & r = L.verts[q[(i + 1) % 4]].p;
+            s += 0.5 * (p[0] * r[1] - r[0] * p[1]);
+        }
+    return s;
+}
+
+// Circle of radius r around (cx, cy), sampled at about 1 unit; clockwise if cw.
+p2s::Polyline circle(double cx, double cy, double r, bool cw)
+{
+    p2s::Polyline c;
+    c.closed = true;
+    const int n = static_cast<int>(std::ceil(2 * M_PI * r));
+    for (int k = 0; k < n; ++k)
+    {
+        const double t = (cw ? -1 : 1) * 2 * M_PI * k / n;
+        c.pts.push_back({cx + r * std::cos(t), cy + r * std::sin(t)});
+    }
+    return c;
 }
 
 // Boundary vertices with an interior angle above the threshold that lie in fewer than two quads.
@@ -59,7 +97,7 @@ int steepSingles(const p2s::Polyline & loop, const p2s::QuadLayout & L, const p2
     for (const auto & q : L.quads)
         for (int v : q) ++count[v];
     int n = 0;
-    for (int v : L.boundary)
+    for (int v : L.boundary[0])
         n += count[v] < 2 && p2s::boundaryAngle(loop, L.verts[v].loopIndex, opt.angleWindow) > opt.maxBoundaryAngle;
     return n;
 }
@@ -178,7 +216,7 @@ int main()
 
         const auto nearHook = [&](const p2s::QuadLayout & L) {
             int n = 0;
-            for (int v : L.boundary)
+            for (int v : L.boundary[0])
             {
                 const int i = L.verts[v].loopIndex;
                 n += i > 60 && i < ch[1];
@@ -198,6 +236,53 @@ int main()
     const p2s::Polyline piece = p2s::loopPiece(pl, static_cast<int>(pl.pts.size()) - 2, 1);
     CHECK(piece.pts.size() == 4);
 
-    CHECK_THROWS(p2s::buildQuadLayout(pl, {0, 50}, opt));
+    // Fewer than 3 corners: start vertices are added (circle without corners, pentagon with 2).
+    {
+        const p2s::Polyline c = circle(0, 0, 100, false);
+        const p2s::QuadLayout lc = p2s::buildQuadLayout(c, {}, p2s::LayoutOptions());
+        CHECK(lc.boundary[0].size() >= 3);
+        checkLayout(lc);
+        checkLayout(p2s::buildQuadLayout(pl, {0, 50}, p2s::LayoutOptions()));
+    }
+
+    // Holes: square 300 x 300 with a clockwise square hole (corners) and a round hole (none).
+    {
+        std::vector<int> co, ch;
+        const p2s::Polyline outer = samplePolygon({{{0, 0}}, {{300, 0}}, {{300, 300}}, {{0, 300}}}, co);
+        const p2s::Polyline square = samplePolygon({{{40, 40}}, {{40, 120}}, {{120, 120}}, {{120, 40}}}, ch);
+        const p2s::Polyline round = circle(200, 200, 50, true);
+        for (double z : {0.0, 40.0})
+        {
+            p2s::LayoutOptions ho;
+            ho.patchSize = z;
+            const p2s::QuadLayout L = p2s::buildQuadLayout({outer, square, round}, {co, ch, {}}, ho);
+            checkLayout(L);
+            CHECK(L.boundary.size() == 3);
+            CHECK(L.boundary[1].size() >= 4 && L.boundary[2].size() >= 3);
+            for (int c : ch) // hole corners are layout vertices
+                CHECK(std::count_if(L.boundary[1].begin(), L.boundary[1].end(),
+                                    [&](int v) { return L.verts[v].loopIndex == c; }) == 1);
+            // Quads cover exactly the region bounded by the boundary polygons (holes clockwise).
+            double polyArea = 0;
+            for (const std::vector<int> & bl : L.boundary)
+                for (size_t k = 0; k < bl.size(); ++k)
+                {
+                    const auto & a = L.verts[bl[k]].p, & b = L.verts[bl[(k + 1) % bl.size()]].p;
+                    polyArea += 0.5 * (a[0] * b[1] - b[0] * a[1]);
+                }
+            CHECK_NEAR(layoutArea(L), polyArea, 1e-6 * polyArea);
+            CHECK_NEAR(polyArea, 90000.0 - 6400.0 - M_PI * 2500.0, 0.15 * M_PI * 2500.0);
+            for (const auto & v : L.verts) // no vertex inside a hole
+                CHECK(!(v.p[0] > 41 && v.p[0] < 119 && v.p[1] > 41 && v.p[1] < 119) &&
+                      std::hypot(v.p[0] - 200, v.p[1] - 200) > 49);
+            int steep = 0; // round hole: every vertex is reflex and must lie in >= 2 quads
+            std::map<int, int> count;
+            for (const auto & q : L.quads)
+                for (int v : q) ++count[v];
+            for (int v : L.boundary[2]) steep += count[v] < 2;
+            CHECK(steep == 0);
+        }
+        CHECK_THROWS(p2s::buildQuadLayout({outer, square}, {co}, p2s::LayoutOptions()));
+    }
     return TEST_RESULT();
 }

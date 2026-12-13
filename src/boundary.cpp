@@ -57,8 +57,7 @@ std::vector<int> label(const BinaryImage & img, bool black, std::vector<int> & s
 }
 
 // Keeps the largest black component; throws if a second one is of similar size.
-// Returns the area of the largest white region it encloses.
-int keepSingleRegion(BinaryImage & img)
+void keepSingleRegion(BinaryImage & img)
 {
     std::vector<int> sizes;
     std::vector<char> border;
@@ -73,14 +72,29 @@ int keepSingleRegion(BinaryImage & img)
         throw std::runtime_error("image contains several regions of similar size");
     for (size_t i = 0; i < img.data.size(); ++i)
         img.data[i] = lab[i] == order[0];
+}
 
-    std::vector<int> wSizes;
-    std::vector<char> wBorder;
-    label(img, false, wSizes, wBorder);
-    int hole = 0;
-    for (size_t i = 0; i < wSizes.size(); ++i)
-        if (!wBorder[i]) hole = std::max(hole, wSizes[i]);
-    return hole;
+// White components (4-connected) not touching the image border.
+struct Holes
+{
+    std::vector<int>  label;    ///< per pixel, -1 for black
+    std::vector<int>  size;     ///< per component
+    std::vector<char> enclosed; ///< per component: does not touch the border
+    int largest = 0;            ///< area of the largest enclosed component
+};
+
+Holes findHoles(const BinaryImage & img)
+{
+    Holes h;
+    std::vector<char> border;
+    h.label = label(img, false, h.size, border);
+    h.enclosed.resize(border.size());
+    for (size_t i = 0; i < border.size(); ++i)
+    {
+        h.enclosed[i] = !border[i];
+        if (h.enclosed[i]) h.largest = std::max(h.largest, h.size[i]);
+    }
+    return h;
 }
 
 int countBlack(const BinaryImage & img)
@@ -88,19 +102,16 @@ int countBlack(const BinaryImage & img)
     return static_cast<int>(std::count(img.data.begin(), img.data.end(), 1));
 }
 
-// Moore neighbour tracing with Jacob's stopping criterion.
-Polyline traceContour(const BinaryImage & img)
+// Moore neighbour tracing with Jacob's stopping criterion, from black pixel (sx, sy) whose
+// neighbour `back` (ring index) is white; follows the border to that white region.
+Polyline traceContour(const BinaryImage & img, int sx, int sy, int back)
 {
-    int sx = -1, sy = -1;
-    for (int i = 0; i < static_cast<int>(img.data.size()) && sx < 0; ++i)
-        if (img.data[i]) { sx = i % img.width; sy = i / img.width; }
-
     Polyline line;
     line.closed = true;
     line.pts.push_back({sx + 0.5, img.height - sy - 0.5});
 
-    int cx = sx, cy = sy, back = 0; // backtrack neighbour index, W of start is white
-    const int bx0 = sx - 1, by0 = sy;
+    int cx = sx, cy = sy;
+    const int bx0 = sx + MX[back], by0 = sy + MY[back];
     const size_t maxSteps = 4 * img.data.size();
     for (size_t step = 0; step < maxSteps; ++step)
     {
@@ -126,7 +137,34 @@ Polyline traceContour(const BinaryImage & img)
     throw std::runtime_error("contour tracing did not terminate");
 }
 
-void makeCounterClockwise(Polyline & line)
+// Outer contour: starts at the first black pixel in scan order, whose W neighbour is white.
+Polyline traceOuterContour(const BinaryImage & img)
+{
+    const auto it = std::find(img.data.begin(), img.data.end(), 1);
+    const int i = static_cast<int>(it - img.data.begin());
+    return traceContour(img, i % img.width, i / img.width, 0);
+}
+
+// Inner contour around enclosed white component `id`: starts at the black pixel above its first
+// pixel in scan order (S neighbour = ring index 6 is in the hole).
+Polyline traceHoleContour(const BinaryImage & img, const Holes & holes, int id)
+{
+    const auto it = std::find(holes.label.begin(), holes.label.end(), id);
+    const int i = static_cast<int>(it - holes.label.begin());
+    return traceContour(img, i % img.width, i / img.width - 1, 6);
+}
+
+// Mean stroke width (black area / skeleton pixels) over the square root of the largest enclosed
+// white area: small for a thin stroke drawn around a region, large for a filled region with holes.
+double relativeStrokeWidth(const BinaryImage & img, int black, int largestHole, int maxSpurLength)
+{
+    BinaryImage skel = img;
+    skeletonize(skel, maxSpurLength);
+    const int len = std::max(1, countBlack(skel));
+    return static_cast<double>(black) / len / std::sqrt(static_cast<double>(largestHole));
+}
+
+double signedArea(const Polyline & line)
 {
     double area = 0;
     const size_t n = line.pts.size();
@@ -136,40 +174,54 @@ void makeCounterClockwise(Polyline & line)
         const auto & b = line.pts[(i + 1) % n];
         area += a[0] * b[1] - b[0] * a[1];
     }
-    if (area < 0)
+    return area / 2;
+}
+
+void orient(Polyline & line, bool counterClockwise)
+{
+    if ((signedArea(line) > 0) != counterClockwise)
         std::reverse(line.pts.begin(), line.pts.end());
 }
 
 } // namespace
 
-Boundary extractBoundary(const BinaryImage & input, RegionInput mode, int maxSpurLength)
+Boundary extractBoundary(const BinaryImage & input, RegionInput mode, int maxSpurLength, int minHoleArea)
 {
     BinaryImage img = input;
-    const int hole = keepSingleRegion(img);
+    keepSingleRegion(img);
+    const Holes holes = findHoles(img);
+    const int black = countBlack(img);
 
     Boundary b;
     if (mode == RegionInput::Auto)
     {
-        const double ratio = static_cast<double>(hole) / countBlack(img);
-        if (ratio >= 0.2)
-            mode = RegionInput::Outline;
-        else if (ratio < 0.02)
-            mode = RegionInput::Fill;
-        else
-            throw std::runtime_error("cannot tell filled region from outline; use --input fill|outline");
+        // A closed stroke encloses a large white area and is thin relative to it (plan 006).
+        const bool outline = holes.largest >= 0.2 * black
+                          && relativeStrokeWidth(img, black, holes.largest, maxSpurLength) < 0.15;
+        mode = outline ? RegionInput::Outline : RegionInput::Fill;
     }
     b.mode = mode;
 
-    if (mode == RegionInput::Fill)
-        b.loop = traceContour(img);
-    else
+    if (mode == RegionInput::Outline)
     {
         skeletonize(img, maxSpurLength);
         b.loop = traceSkeleton(img);
         if (!b.loop.closed)
             throw std::runtime_error("outline is not closed");
+        orient(b.loop, true);
+        return b;
     }
-    makeCounterClockwise(b.loop);
+
+    b.loop = traceOuterContour(img);
+    orient(b.loop, true);
+    if (minHoleArea < 0)
+        minHoleArea = std::max(10, static_cast<int>(std::lround(0.005 * black)));
+    for (int id = 0; id < static_cast<int>(holes.size.size()); ++id)
+        if (holes.enclosed[id] && holes.size[id] >= minHoleArea)
+        {
+            b.holes.push_back(traceHoleContour(img, holes, id));
+            orient(b.holes.back(), false);
+        }
     return b;
 }
 
@@ -255,15 +307,23 @@ std::vector<Corner> detectCornersOnSpline(const Polyline & loop, const CornerOpt
     };
     const auto arcDist = [&](double a, double b) { const double d = std::abs(a - b); return std::min(d, total - d); };
 
-    std::vector<double> T(m);
+    // T: turning over the window; E: excess over the less curved flanking window of the same length,
+    // so that constant curvature (a circle of any radius) gives no corner.
+    std::vector<double> T(m), E(m);
     for (int j = 0; j < m; ++j)
+    {
         T[j] = angleAt(s[j] + L / 2) - angleAt(s[j] - L / 2);
+        const double tl = angleAt(s[j] - L / 2) - angleAt(s[j] - 1.5 * L);
+        const double tr = angleAt(s[j] + 1.5 * L) - angleAt(s[j] + L / 2);
+        const double flank = std::abs(tl) < std::abs(tr) ? tl : tr;
+        E[j] = flank * T[j] > 0 ? (std::abs(T[j]) > std::abs(flank) ? T[j] - flank : 0) : T[j];
+    }
     std::vector<int> cand;
     for (int j = 0; j < m; ++j)
-        if (std::abs(T[j]) * 180 / M_PI > opt.angleDeg && std::abs(T[j]) >= std::abs(T[(j + m - 1) % m]) &&
-            std::abs(T[j]) >= std::abs(T[(j + 1) % m]))
+        if (std::abs(E[j]) * 180 / M_PI > opt.angleDeg && std::abs(E[j]) >= std::abs(E[(j + m - 1) % m]) &&
+            std::abs(E[j]) >= std::abs(E[(j + 1) % m]))
             cand.push_back(j);
-    std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return std::abs(T[a]) > std::abs(T[b]); });
+    std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return std::abs(E[a]) > std::abs(E[b]); });
 
     std::vector<int> peaks;
     for (int j : cand)

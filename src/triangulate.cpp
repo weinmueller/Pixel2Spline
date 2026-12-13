@@ -3,33 +3,63 @@
 #include <CDT.h>
 
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace p2s
 {
 
-TriMesh triangulatePolygon(const std::vector<Point2> & polygon, const std::vector<Point2> & steiner)
+namespace
 {
-    const int n = static_cast<int>(polygon.size());
-    if (n < 3)
+
+// Closed-loop constraint edges for the vertices first .. first + n - 1.
+std::vector<CDT::Edge> loopEdges(int first, int n)
+{
+    std::vector<CDT::Edge> edges;
+    for (int i = 0; i < n; ++i)
+        edges.emplace_back(CDT::VertInd(first + i), CDT::VertInd(first + (i + 1) % n));
+    return edges;
+}
+
+} // namespace
+
+TriMesh triangulateRegion(const std::vector<Point2> & outer, const std::vector<std::vector<Point2>> & holes,
+                          const std::vector<Point2> & steiner)
+{
+    if (outer.size() < 3)
         throw std::runtime_error("polygon needs at least 3 vertices");
+    for (size_t h = 0; h < holes.size(); ++h)
+        if (holes[h].size() < 3)
+            throw std::runtime_error("hole " + std::to_string(h) + " needs at least 3 vertices");
 
     TriMesh mesh;
-    mesh.pts = polygon;
+    mesh.pts = outer;
+    for (const std::vector<Point2> & h : holes)
+        mesh.pts.insert(mesh.pts.end(), h.begin(), h.end());
     mesh.pts.insert(mesh.pts.end(), steiner.begin(), steiner.end());
 
     std::vector<CDT::V2d<double>> verts;
     verts.reserve(mesh.pts.size());
     for (const Point2 & p : mesh.pts)
         verts.emplace_back(p[0], p[1]);
-    std::vector<CDT::Edge> edges;
-    for (int i = 0; i < n; ++i)
-        edges.emplace_back(CDT::VertInd(i), CDT::VertInd((i + 1) % n));
 
     CDT::Triangulation<double> cdt;
     cdt.insertVertices(verts);
-    cdt.insertEdges(edges);
-    cdt.eraseOuterTriangles();
+    cdt.insertEdges(loopEdges(0, static_cast<int>(outer.size())));
+    int first = static_cast<int>(outer.size());
+    for (size_t h = 0; h < holes.size(); ++h)
+    {
+        try
+        {
+            cdt.insertEdges(loopEdges(first, static_cast<int>(holes[h].size())));
+        }
+        catch (const CDT::Error &)
+        {
+            throw std::runtime_error("hole " + std::to_string(h) + " intersects the outer loop or another hole");
+        }
+        first += static_cast<int>(holes[h].size());
+    }
+    cdt.eraseOuterTrianglesAndHoles();
     if (cdt.vertices.size() != mesh.pts.size())
         throw std::runtime_error("triangulation changed the vertex set (duplicate or intersecting input)");
 
@@ -44,6 +74,11 @@ TriMesh triangulatePolygon(const std::vector<Point2> & polygon, const std::vecto
         mesh.tris.push_back(tri);
     }
     return mesh;
+}
+
+TriMesh triangulatePolygon(const std::vector<Point2> & polygon, const std::vector<Point2> & steiner)
+{
+    return triangulateRegion(polygon, {}, steiner);
 }
 
 } // namespace p2s

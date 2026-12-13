@@ -34,7 +34,7 @@ p2s::RegionInput parseInput(const std::string & s)
 int main(int argc, char * argv[])
 {
     std::string input, output = "curve", inputMode = "auto";
-    index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 0;
+    index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 0, minHole = -1;
     real_t tol = 1.0, cornerAngle = 30, patchSize = 0, maxBoundaryAngle = 150, maxEdgeTurn = 90,
            cornerScale = 32, cornerFitTol = 2;
     bool normalize = false, patch = false, barrier = false;
@@ -51,6 +51,7 @@ int main(int argc, char * argv[])
     cmd.addSwitch("n", "normalize", "Scale coordinates by 1/max(width, height)", normalize);
     cmd.addSwitch("p", "patch", "Build a planar patch of the region instead of fitting a curve", patch);
     cmd.addString("r", "region", "Patch mode: region drawn as auto, fill or outline", inputMode);
+    cmd.addInt("", "min-hole", "Patch mode: min hole area in pixels; smaller holes are filled (-1: 0.5 % of the region, >= 10)", minHole);
     cmd.addReal("a", "corner-angle", "Patch mode: min turning angle of a corner (degrees)", cornerAngle);
     cmd.addReal("", "corner-scale", "Patch mode: arc length (pixels) over which a corner turns; min corner spacing", cornerScale);
     cmd.addReal("", "corner-fit-tol", "Patch mode: tolerance (pixels) of the smooth boundary fit for corner detection", cornerFitTol);
@@ -79,23 +80,32 @@ int main(int argc, char * argv[])
 
         if (patch)
         {
-            const p2s::Boundary bnd = p2s::extractBoundary(img, parseInput(inputMode), static_cast<int>(spur));
+            const p2s::Boundary bnd = p2s::extractBoundary(img, parseInput(inputMode), static_cast<int>(spur),
+                                                           static_cast<int>(minHole));
+            std::vector<p2s::Polyline> loops = {bnd.loop};
+            loops.insert(loops.end(), bnd.holes.begin(), bnd.holes.end());
             const int window = cornerWindow > 0 ? static_cast<int>(cornerWindow) : p2s::autoCornerWindow(bnd.loop);
             p2s::CornerOptions copt;
             copt.angleDeg = cornerAngle;
             copt.scale    = cornerScale;
             copt.fitTol   = cornerFitTol;
-            const std::vector<p2s::Corner> cdet = p2s::detectCornersOnSpline(bnd.loop, copt);
-            const std::vector<int> corners = p2s::cornerIndices(cdet);
 
             p2s::PatchOptions popt;
             popt.fit     = opt;
             popt.barrier = barrier;
-            for (const p2s::Corner & c : cdet)
-                popt.trim[c.index] = c.trim;
+            std::vector<std::vector<int>> corners;
+            size_t nCorners = 0;
+            for (size_t l = 0; l < loops.size(); ++l)
+            {
+                const std::vector<p2s::Corner> cdet = p2s::detectCornersOnSpline(loops[l], copt);
+                corners.push_back(p2s::cornerIndices(cdet));
+                nCorners += cdet.size();
+                for (const p2s::Corner & c : cdet)
+                    popt.trim[{static_cast<int>(l), c.index}] = c.trim;
+            }
             p2s::PatchResult res;
-            if (corners.size() == 4 && patchSize <= 0)
-                res = p2s::buildSinglePatch(bnd.loop, corners, popt);
+            if (loops.size() == 1 && corners[0].size() == 4 && patchSize <= 0)
+                res = p2s::buildSinglePatch(bnd.loop, corners[0], popt);
             else
             {
                 p2s::LayoutOptions lopt;
@@ -103,10 +113,13 @@ int main(int argc, char * argv[])
                 lopt.maxBoundaryAngle = maxBoundaryAngle;
                 lopt.maxEdgeTurn = maxEdgeTurn;
                 lopt.angleWindow = window;
-                const p2s::QuadLayout layout = p2s::buildQuadLayout(bnd.loop, corners, lopt);
+                p2s::QuadLayout layout;
+                res = p2s::buildRepairedMultiPatch(loops, corners, lopt, popt, layout);
                 gsInfo << "layout      : " << layout.triangles << " triangles, " << layout.paired
-                       << " pairs -> " << layout.quads.size() << " quads\n";
-                res = p2s::buildMultiPatch(bnd.loop, layout, popt);
+                       << " pairs -> " << layout.quads.size() << " quads";
+                if (res.patchSize != patchSize)
+                    gsInfo << " (patch size " << res.patchSize << " px chosen to avoid folds)";
+                gsInfo << "\n";
             }
             const double maxErr = *std::max_element(res.sideMaxErr.begin(), res.sideMaxErr.end());
             for (size_t k = 0; k < res.mp.nPatches(); ++k)
@@ -115,7 +128,8 @@ int main(int argc, char * argv[])
 
             gsInfo << "image       : " << input << " (" << img.width << " x " << img.height << ")\n"
                    << "region      : " << (bnd.mode == p2s::RegionInput::Fill ? "filled" : "outline")
-                   << ", " << bnd.loop.pts.size() << " boundary points, " << corners.size() << " corners\n"
+                   << ", " << bnd.loop.pts.size() << " boundary points, " << nCorners << " corners, "
+                   << bnd.holes.size() << (bnd.holes.size() == 1 ? " hole" : " holes") << "\n"
                    << "patches     : " << res.mp.nPatches()
                    << (res.barrierApplied ? " (barrier optimized)" : " (Coons)") << "\n"
                    << "max error   : " << maxErr << " px (boundary)\n"

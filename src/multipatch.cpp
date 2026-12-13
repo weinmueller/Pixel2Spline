@@ -3,6 +3,7 @@
 #include "boundary.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <limits>
@@ -40,9 +41,9 @@ double maxDistance(const gsBSpline<> & c, const Polyline & line)
     return worst;
 }
 
-double trimOf(const PatchOptions & opt, int loopIndex)
+double trimOf(const PatchOptions & opt, int loop, int loopIndex)
 {
-    const auto it = opt.trim.find(loopIndex);
+    const auto it = opt.trim.find({loop, loopIndex});
     return it == opt.trim.end() ? 0 : it->second;
 }
 
@@ -173,12 +174,18 @@ PatchResult buildSinglePatch(const Polyline & loop, const std::vector<int> & cor
     const std::vector<Polyline> full = splitAtCorners(loop, corners);
     std::vector<Polyline> sides;
     for (size_t i = 0; i < full.size(); ++i)
-        sides.push_back(trimmedPiece(full[i], trimOf(opt, corners[i]), trimOf(opt, corners[(i + 1) % corners.size()])));
+        sides.push_back(trimmedPiece(full[i], trimOf(opt, 0, corners[i]), trimOf(opt, 0, corners[(i + 1) % corners.size()])));
     return singlePatch(sides, full, opt);
 }
 
 PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const PatchOptions & opt)
 {
+    return buildMultiPatch(std::vector<Polyline>{loop}, L, opt);
+}
+
+PatchResult buildMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & L, const PatchOptions & opt)
+{
+    const auto trimAt = [&](int v) { return trimOf(opt, L.verts[v].loop, L.verts[v].loopIndex); };
     FitOptions fo = opt.fit;
     fo.fixEnds = true;
     const int p = fo.degree;
@@ -214,11 +221,10 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
         const auto [a, b] = edges[e];
         if (!L.isBoundaryEdge(a, b)) continue;
         onBoundary[e] = 1;
+        const Polyline & loop = loops.at(L.verts[a].loop);
         const int la = L.verts[a].loopIndex, lb = L.verts[b].loopIndex;
-        const int nb = static_cast<int>(L.boundary.size());
-        const int ia = static_cast<int>(std::find(L.boundary.begin(), L.boundary.end(), a) - L.boundary.begin());
-        full[e] = L.boundary[(ia + 1) % nb] == b ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
-        data[e] = trimmedPiece(full[e], trimOf(opt, la), trimOf(opt, lb));
+        full[e] = L.isForwardBoundaryEdge(a, b) ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
+        data[e] = trimmedPiece(full[e], trimAt(a), trimAt(b));
     }
 
     // One symmetric knot vector per class, from the adaptive fits of its boundary edges.
@@ -245,7 +251,7 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
             const FitResult r = fitCurveWithKnots(data[e], kv, fo);
             curve[e] = r.curve;
             res.sideMaxErr.push_back(r.maxErr);
-            if (trimOf(opt, L.verts[edges[e].first].loopIndex) > 0 || trimOf(opt, L.verts[edges[e].second].loopIndex) > 0)
+            if (trimAt(edges[e].first) > 0 || trimAt(edges[e].second) > 0)
                 res.trimDev = std::max(res.trimDev, maxDistance(r.curve, full[e]));
         }
         else
@@ -269,6 +275,87 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
     }
     finish(res, opt);
     return res;
+}
+
+namespace
+{
+
+PatchResult repairRounds(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
+                         const LayoutOptions & lopt, const PatchOptions & popt, QuadLayout & L, int maxRounds)
+{
+    std::vector<std::vector<int>> extra(loops.size());
+    PatchResult best;
+    for (int round = 0;; ++round)
+    {
+        QuadLayout cur = buildQuadLayout(loops, corners, lopt, extra);
+        PatchResult res = buildMultiPatch(loops, cur, popt);
+        if (round == 0 || res.minDetJ > best.minDetJ)
+        {
+            best = res;
+            L = cur;
+        }
+        if (res.minDetJ > 0 || round == maxRounds)
+            return best;
+        bool split = false;
+        for (size_t k = 0; k < cur.quads.size(); ++k)
+        {
+            if (minJacobianDet(res.mp.patch(k)) > 0)
+                continue;
+            const auto & q = cur.quads[k];
+            for (int i = 0; i < 4; ++i)
+            {
+                int a = q[i], b = q[(i + 1) % 4];
+                if (!cur.isBoundaryEdge(a, b))
+                    continue;
+                if (!cur.isForwardBoundaryEdge(a, b)) std::swap(a, b);
+                const int l = cur.verts[a].loop;
+                const Polyline piece = loopPiece(loops[l], cur.verts[a].loopIndex, cur.verts[b].loopIndex);
+                if (piece.pts.size() < 8)
+                    continue;
+                double len = 0;
+                std::vector<double> s(piece.pts.size(), 0);
+                for (size_t j = 1; j < piece.pts.size(); ++j)
+                    s[j] = len += std::hypot(piece.pts[j][0] - piece.pts[j - 1][0], piece.pts[j][1] - piece.pts[j - 1][1]);
+                const size_t m = std::lower_bound(s.begin(), s.end(), 0.5 * len) - s.begin();
+                const int n = static_cast<int>(loops[l].pts.size());
+                extra[l].push_back((cur.verts[a].loopIndex + static_cast<int>(m)) % n);
+                split = true;
+            }
+        }
+        if (!split)
+            return best;
+    }
+}
+
+// Diameter of the circle with the polygon's area.
+double equivalentDiameter(const Polyline & loop)
+{
+    double a = 0;
+    const size_t n = loop.pts.size();
+    for (size_t i = 0; i < n; ++i)
+        a += loop.pts[i][0] * loop.pts[(i + 1) % n][1] - loop.pts[(i + 1) % n][0] * loop.pts[i][1];
+    return 2 * std::sqrt(0.5 * std::abs(a) / M_PI);
+}
+
+} // namespace
+
+PatchResult buildRepairedMultiPatch(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
+                                    const LayoutOptions & lopt, const PatchOptions & popt, QuadLayout & L, int maxRounds)
+{
+    PatchResult res = repairRounds(loops, corners, lopt, popt, L, maxRounds);
+    res.patchSize = lopt.patchSize;
+    if (res.minDetJ > 0 || lopt.patchSize > 0 || loops.size() < 2)
+        return res;
+    LayoutOptions auto_ = lopt;
+    for (size_t l = 1; l < loops.size(); ++l)
+        auto_.patchSize = std::max(auto_.patchSize, equivalentDiameter(loops[l]));
+    QuadLayout L2;
+    PatchResult res2 = repairRounds(loops, corners, auto_, popt, L2, maxRounds);
+    res2.patchSize = auto_.patchSize;
+    if (res2.minDetJ <= res.minDetJ)
+        return res;
+    L = L2;
+    return res2;
 }
 
 double minJacobianDet(const gsGeometry<> & g, int n)

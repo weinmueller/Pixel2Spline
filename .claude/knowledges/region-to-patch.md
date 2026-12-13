@@ -6,7 +6,7 @@ Background for `pixel2spline --patch`. Plan: `plans/002-pipeline-modules.md`. Cu
 
 | Step | File | Method |
 |---|---|---|
-| Boundary | `src/boundary.cpp` | single region → closed counter-clockwise polyline |
+| Boundary | `src/boundary.cpp` | single region → closed loops: outer counter-clockwise, holes clockwise |
 | Corners | `src/boundary.cpp` | turning angle with non-maximum suppression |
 | Sides | `src/fit.cpp` | adaptive fit with fixed ends, refit on shared knot vector |
 | Patch | `src/multipatch.cpp` | `gsCoonsPatch`, optionally `gsBarrierPatch` |
@@ -14,23 +14,22 @@ Background for `pixel2spline --patch`. Plan: `plans/002-pipeline-modules.md`. Cu
 ## Boundary
 
 - Keep the largest 8-connected black component. A second component larger than 20 % of it → error (ambiguous region).
-- Input mode by the largest enclosed white area (4-connected, not touching the image border) relative to the black area `r`:
-  - `r ≥ 0.2` → **outline**: skeleton + trace (`curve-fitting.md`); the boundary is the stroke's centreline and must be closed.
-  - `r < 0.02` → **filled**: Moore neighbour tracing of the outer contour (pixel centres), Jacob's stopping criterion. Holes are ignored.
-  - otherwise → error; `--region fill|outline` forces the mode.
-- Orientation is made counter-clockwise (shoelace area > 0, y up).
-- The filled contour runs through boundary pixel centres, so the region shrinks by half a pixel.
+- Input mode (plan 006) from the largest enclosed white area `A` (4-connected, not touching the image border): **outline** if `A ≥ 0.2 ×` black area and the mean stroke width (black area / skeleton pixels) is below `0.15 √A`; otherwise **filled**. Measured: outline drawings 0.029–0.040 (`quad_outline`, `closed_curve`, `weihnachtsbaum`, 6 px ring), filled rings and plates 0.42–0.72. An absolute width fails (the tree's stroke is ≈ 20 px). `--region fill|outline` forces the mode.
+  - **outline**: skeleton + trace (`curve-fitting.md`); the boundary is the stroke's centreline and must be closed; no holes.
+  - **filled**: Moore neighbour tracing (pixel centres, Jacob's stopping criterion) of the outer contour and of the inner contour around every enclosed white component of at least `--min-hole` pixels (default 0.5 % of the black area, ≥ 10). A hole contour starts at the black pixel above the hole's first pixel, backtrack into the hole.
+- **Loop convention**: the region lies left of every loop (y up): outer counter-clockwise, holes clockwise. `boundaryAngle`, inward normals and sagitta refinement then work unchanged on holes; every vertex of a round hole is reflex (> 180°).
+- The filled contour runs through boundary pixel centres, so the region shrinks by half a pixel (holes grow by half a pixel).
 
 ## Corners
 
 Plan 008 (`detectCornersOnSpline`, `src/boundary.cpp`); the pixel-window method `detectCorners` is kept for tests and comparison.
 
 1. **Smooth fit**: closed B-spline of the loop, tolerance `--corner-fit-tol` (2 px).
-2. **Turning** over arc length `L = --corner-scale` (32 px): tangent angle difference across `[s − L/2, s + L/2]` on a 0.5 px grid. Candidates: local maxima of |turning| above `--corner-angle` (30°); greedy non-maximum suppression, at least `L` apart. Concave corners have negative turning.
+2. **Turning** over arc length `L = --corner-scale` (32 px): tangent angle difference across `[s − L/2, s + L/2]` on a 0.5 px grid, minus the turning of the less curved flanking window of length `L` (if of the same sign; plan 006). Candidates: local maxima of this excess above `--corner-angle` (30°); greedy non-maximum suppression, at least `L` apart. Concave corners have negative turning. Without the flank term every circle of radius < 1.9 `L` (round holes) got corners.
 3. **Rounding zone**: around the curvature maximum (same sign), where |κ| > ¼ max, at most `L/2` per side. The corner is the zone's middle, mapped to the loop point with least offset along the tangent (the nearest loop point would sit beside a cut corner). Nudging the corner to the largest pixel-scale turning was tried and dropped: at concave stroke corners the skeleton has a ≈ 3 px bulge, and the nudged corner left a hook that crossed the interior edge.
 4. **Trim**: boundary data within the zone (`Corner::trim`, arc length) next to a corner is replaced by points on the chord from the corner to the first kept point (`trimmedPiece`), so the side fits run straight into the corner: a real kink. Dropping the points instead left the fit free there and short edges curled. Reported as `corner trim` (max distance of the original data to the curves; 2.5 px on `weihnachtsbaum.png`).
 
-Scale: `L` from a scale measurement over all samples (plan 008): corner counts are stable for `L` = 22–45 px on every image, an absolute range; there is none relative to perimeter. A smooth curve of radius `r` gets corners once `L > 0.52 r`.
+Scale: `L` from a scale measurement over all samples (plan 008): corner counts are stable for `L` = 22–45 px on every image, an absolute range; there is none relative to perimeter. Constant curvature gives no corner at any radius (flank term); a curve whose curvature changes still can.
 
 `--corner-window` (default automatic, `max(8, round(n / 130))`, plan 007) remains only for boundary angles and edge turns in the layout.
 
@@ -49,16 +48,17 @@ Scale: `L` from a scale measurement over all samples (plan 008): corner counts a
 
 ## Multipatch layout (not 4 corners, or `--patch-size`)
 
-Plans: `plans/003-triangulation-multipatch.md`, `plans/005-boundary-vertex-valence.md`. Files: `src/triangulate.*` (CDT wrapper), `src/quadlayout.*`, `buildMultiPatch` in `src/multipatch.cpp`.
+Plans: `plans/003-triangulation-multipatch.md`, `plans/005-boundary-vertex-valence.md`, `plans/006-holes.md`. Files: `src/triangulate.*` (CDT wrapper), `src/quadlayout.*`, `buildMultiPatch` and `buildRepairedMultiPatch` in `src/multipatch.cpp`. Every step works per loop (`LayoutVertex::loop`, `QuadLayout::boundary` per loop); a region with holes always uses the layout, never the single patch.
 
-1. **Boundary vertices**: corners; with `--patch-size h` each side split into `round(len/h)` equal arc-length pieces; pieces deviating from their chord by more than 0.2 × chord, or whose end tangents (chords over `w` points into the piece) differ by more than `--max-edge-turn` (90°, catches hooks the sagitta misses), are halved recursively.
-2. **Steiner points** (only with `h > 0`): grid of spacing `h` inside the loop, at least `0.6 h` from it.
-3. **Triangulation**: constrained Delaunay (vendored CDT 2.1.0, `external/CDT/`), outer triangles erased. G+Smo has no usable alternative (`gsSurfMeshTopology::triangulate` fans faces; `gsPlanarDomain::toMesh` is a partly disabled scan-line mesher).
+1. **Boundary vertices**: corners (a loop with < 3 corners is completed to 3 start vertices: thirds of the arc length, or the midpoint of the longer arc for 2 corners); with `--patch-size h` each side split into `round(len/h)` equal arc-length pieces; pieces deviating from their chord by more than 0.2 × chord, or whose end tangents (chords over `w` points into the piece) differ by more than `--max-edge-turn` (90°, catches hooks the sagitta misses), are halved recursively.
+2. **Steiner points** (only with `h > 0`): grid of spacing `h` inside the outer loop and outside all holes, at least `0.6 h` from every loop.
+3. **Triangulation**: constrained Delaunay (vendored CDT 2.1.0, `external/CDT/`), hole polygons inserted loop by loop (an intersection error names the hole), outer and hole triangles erased. G+Smo has no usable alternative (`gsSurfMeshTopology::triangulate` fans faces; `gsPlanarDomain::toMesh` is a partly disabled scan-line mesher).
 4. **Pairing**: greedy by quad quality (worst corner angle deviation from 90°; non-convex quads rejected). Also rejected: quads whose two boundary edges meet at a steep boundary vertex (see below).
 5. **Conforming split**: all edges of unpaired triangles are marked; marks propagate to the opposite edge of every quad until stable. Triangle → 3 quads (centroid + edge midpoints), quad → 2 or 4 quads. Boundary midpoints lie on the loop (half arc length).
-6. **Smoothing**: Jacobi-Laplace on interior vertices; an iteration that makes any quad's area ≤ 0 is reverted.
+6. **Smoothing**: Jacobi-Laplace on interior vertices; an iteration that makes any quad non-convex is reverted (area > 0 was not enough: a non-convex straight quad folds).
 7. **Curves**: edges opposite in a quad form classes (union-find); one knot vector per class = merge of the adaptive fits of its boundary edges, made **symmetric** (mirrored breakpoints), so reversing an edge keeps its knot vector. Boundary edges are refitted on it with fixed ends (a piece with fewer than 4 × coefficients points, or fewer than 4 per smallest span, is first resampled by arc length: otherwise the system is rank deficient and the QR solve returns wild control points, plan 007), interior edges are straight lines (control points at Greville abscissae).
 8. **Patches**: one `gsCoonsPatch` per quad (west `v0→v3`, east `v1→v2`, south `v0→v1`, north `v3→v2`); shared edges use the same curve, so neighbours conform exactly.
+9. **Fold repair** (`buildRepairedMultiPatch`, plan 006): the layout uses straight chords, the patches the curved boundary. On a concave boundary (holes) the arc bulges into the quad; a thin quad there folds. Every boundary edge (≥ 8 loop points) of a folded patch is halved and the layout rebuilt, up to 5 rounds; the best result is kept. If patches stay folded in a region with holes and `--patch-size` is 0 (slivers between holes and outer loop without Steiner points), the layout is rebuilt with the largest hole's equivalent diameter as patch size, reported in the `layout` line.
 
 **Steep boundary vertices** (plan 005): the true corner angle of a quad at a boundary vertex whose two quad edges are both boundary edges is the loop's interior angle there (`boundaryAngle`, chords over `--corner-window` points), not the chord angle used by the quality. Smooth boundary points have ≈ 180° (concave: > 180°), so a single quad there has det J ≈ 0 or < 0 at that patch corner, fixed by the boundary: no barrier mode can repair it. Rule: a non-corner boundary vertex with angle > `--max-boundary-angle` (150°), or a detected corner with angle > 180°, lies in ≥ 2 quads (a corner below 180° may be a single-quad corner by choice). Ensured by the pairing rejection and, only where a vertex still ends in one quad (ear tip of the triangulation), by one inward Steiner point (0.5 × shorter adjacent boundary edge along the inward normal of the windowed tangent; skipped unless inside loop and chord polygon and away from both and from other inward points) and a retry; still failing → error. Unaffected layouts stay identical.
 
@@ -72,8 +72,9 @@ Pentagon, no patch size: 3 triangles, 1 pair → 5 quads. With a patch size clos
 
 ## Limitations
 
-- Simply connected regions with ≥ 3 corners; smooth regions without corners are rejected.
+- Holes in outline mode (nested strokes) and holes touching each other or the outer contour in a single pixel (contour visits a pixel twice, CDT reports a duplicate vertex) are not supported.
+- Fold repair only splits boundary edges; a fold away from the boundary or in a region without holes at `--patch-size 0` is reported, not repaired.
 - The fold in `curved_region.png --patch-size 80` (plan 003) was attributed to a straight interior edge next to a concave boundary edge; the real cause was a steep boundary vertex in a single quad (fixed in plan 005).
 - Leftover triangles cascade splits through quad strips: more patches than necessary.
-- Fill/outline detection uses fixed thresholds.
+- Fill/outline detection uses fixed thresholds (`0.2`, `0.15`); a thick outline drawing may be taken for a filled ring (`--region outline`).
 - Rounded corners are cut to a kink (plan 008): the boundary deviates there by up to a few pixels (`corner trim`). Treating a rounded tip as smooth (≥ 2 quads, no deviation) is not implemented.
