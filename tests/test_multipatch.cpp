@@ -31,13 +31,15 @@ void checkConforming(const gsMultiPatch<> & mp)
     }
 }
 
-p2s::PatchResult regionToPatches(const p2s::BinaryImage & img, size_t expectCorners, double patchSize, bool barrier)
+p2s::PatchResult regionToPatches(const p2s::BinaryImage & img, size_t expectCorners, double patchSize, bool barrier,
+                                 p2s::Coarsen coarsen = p2s::Coarsen::Chords)
 {
     const p2s::Boundary b = p2s::extractBoundary(img, p2s::RegionInput::Fill, 10);
     const std::vector<int> corners = p2s::detectCorners(b.loop, 30, 8);
     CHECK(corners.size() == expectCorners);
     p2s::LayoutOptions lopt;
     lopt.patchSize = patchSize;
+    lopt.coarsen = coarsen;
     p2s::PatchOptions popt;
     popt.barrier = barrier;
     return p2s::buildMultiPatch(b.loop, p2s::buildQuadLayout(b.loop, corners, lopt), popt);
@@ -46,7 +48,7 @@ p2s::PatchResult regionToPatches(const p2s::BinaryImage & img, size_t expectCorn
 // Pipeline as in main: all loops, corners on the fitted spline, trimmed corner rounding, automatic
 // window, fold repair. holes / boundaryEdges (optional) receive the hole and boundary edge counts.
 p2s::PatchResult imageToPatches(const p2s::BinaryImage & img, double patchSize, size_t * holes = nullptr,
-                                size_t * boundaryEdges = nullptr)
+                                size_t * boundaryEdges = nullptr, p2s::Coarsen coarsen = p2s::Coarsen::Chords)
 {
     const p2s::Boundary b = p2s::extractBoundary(img, p2s::RegionInput::Auto, 10);
     std::vector<p2s::Polyline> loops = {b.loop};
@@ -54,6 +56,7 @@ p2s::PatchResult imageToPatches(const p2s::BinaryImage & img, double patchSize, 
     p2s::LayoutOptions lopt;
     lopt.patchSize = patchSize;
     lopt.angleWindow = p2s::autoCornerWindow(b.loop);
+    lopt.coarsen = coarsen;
     p2s::PatchOptions popt;
     std::vector<std::vector<int>> corners;
     for (size_t l = 0; l < loops.size(); ++l)
@@ -144,11 +147,15 @@ int main()
         checkConforming(pr.mp);
     }
 
-    // With a patch size: more patches, still conforming.
-    const p2s::PatchResult pz = regionToPatches(pimg, 5, 80, false);
+    // With a patch size: more patches without coarsening, the 2 of z 0 after chord collapse; conforming.
+    const p2s::PatchResult pz = regionToPatches(pimg, 5, 80, false, p2s::Coarsen::None);
     CHECK(pz.mp.nPatches() >= 5);
     CHECK(pz.minDetJ > 0);
     checkConforming(pz.mp);
+    const p2s::PatchResult pc = regionToPatches(pimg, 5, 80, false);
+    CHECK(pc.mp.nPatches() == 2);
+    CHECK(pc.minDetJ > 0);
+    checkConforming(pc.mp);
 
     // Curved non-convex region: smooth boundary vertices must not become degenerate patch
     // corners (folded before plan 005 with patch size 80).
@@ -177,43 +184,64 @@ int main()
         p2s::BinaryImage wal = p2s::loadBinaryImage(P2S_DATA_DIR "/wal.png", 255);
         CHECK_THROWS(p2s::extractBoundary(wal, p2s::RegionInput::Auto, 10));
         p2s::smoothBinaryImage(wal, 14);
-        const p2s::PatchResult wr = imageToPatches(wal, 80);
-        CHECK(wr.minDetJ > 0);
-        for (double e : wr.sideMaxErr)
-            CHECK(e <= 1.0);
-        checkConforming(wr.mp);
+        for (p2s::Coarsen cm : {p2s::Coarsen::Chords, p2s::Coarsen::Blocks})
+        {
+            const p2s::PatchResult wr = imageToPatches(wal, 80, nullptr, nullptr, cm);
+            CHECK(wr.minDetJ > 0);
+            for (double e : wr.sideMaxErr)
+                CHECK(e <= 1.0);
+            checkConforming(wr.mp);
+        }
     }
 
-    // Samples without holes at patch sizes 40 and 80 (matching pairing): valid, conforming, fitted.
+    // Samples without holes at patch sizes 40 and 80, with and without chord collapse: valid,
+    // conforming, fitted; collapsing never adds patches.
     for (const char * name : {"quad_filled", "quad_outline", "l_shape", "pentagon", "curved_region", "weihnachtsbaum"})
     {
         const p2s::BinaryImage simg = p2s::loadBinaryImage(std::string(P2S_DATA_DIR) + "/" + name + ".png");
         for (double z : {40.0, 80.0})
         {
+            const p2s::PatchResult sn = imageToPatches(simg, z, nullptr, nullptr, p2s::Coarsen::None);
+            CHECK(sn.minDetJ > 0);
+            for (double e : sn.sideMaxErr)
+                CHECK(e <= 1.0);
+            checkConforming(sn.mp);
             const p2s::PatchResult sr = imageToPatches(simg, z);
+            CHECK(sr.mp.nPatches() <= sn.mp.nPatches());
             CHECK(sr.minDetJ > 0);
             for (double e : sr.sideMaxErr)
                 CHECK(e <= 1.0);
             CHECK(sr.mp.nBoundary() + 2 * sr.mp.nInterfaces() == 4 * sr.mp.nPatches());
             checkConforming(sr.mp);
+            const p2s::PatchResult sb = imageToPatches(simg, z, nullptr, nullptr, p2s::Coarsen::Blocks);
+            CHECK(sb.mp.nPatches() <= sr.mp.nPatches());
+            CHECK(sb.minDetJ > 0);
+            for (double e : sb.sideMaxErr)
+                CHECK(e <= 1.0);
+            CHECK(sb.mp.nBoundary() + 2 * sb.mp.nInterfaces() == 4 * sb.mp.nPatches());
+            checkConforming(sb.mp);
         }
     }
 
     // Regions with holes, with and without patch size (z 0 on plate_holes needs the automatic
-    // patch size): valid, conforming, boundary fitted; hole edges are free boundaries.
+    // patch size) and every coarsening: valid, conforming, boundary fitted; hole edges are free
+    // boundaries (one patch side per layout boundary edge, fewer with blocks).
     for (const auto & [name, nHoles] : std::vector<std::pair<const char *, size_t>>{
              {"annulus", 1}, {"plate_holes", 2}, {"l_shape_hole", 1}})
     {
         const p2s::BinaryImage himg = p2s::loadBinaryImage(std::string(P2S_DATA_DIR) + "/" + name + ".png");
         for (double z : {0.0, 40.0, 80.0})
+            for (p2s::Coarsen cm : {p2s::Coarsen::None, p2s::Coarsen::Chords, p2s::Coarsen::Blocks})
         {
             size_t holes = 0, edges = 0;
-            const p2s::PatchResult hr = imageToPatches(himg, z, &holes, &edges);
+            const p2s::PatchResult hr = imageToPatches(himg, z, &holes, &edges, cm);
             CHECK(holes == nHoles);
             CHECK(hr.minDetJ > 0);
             for (double e : hr.sideMaxErr)
                 CHECK(e <= 1.0);
-            CHECK(hr.mp.nBoundary() == edges);
+            CHECK(cm == p2s::Coarsen::Blocks ? hr.mp.nBoundary() <= edges : hr.mp.nBoundary() == edges);
+            if (cm == p2s::Coarsen::Blocks && std::string(name) == "annulus")
+                CHECK(hr.mp.nPatches() <= 4); // a ring without singular vertices: cut closed strips
             CHECK(hr.mp.nBoundary() + 2 * hr.mp.nInterfaces() == 4 * hr.mp.nPatches());
             checkConforming(hr.mp);
         }

@@ -40,10 +40,19 @@ PatchResult buildSinglePatch(const Polyline & loop, const std::vector<int> & cor
 /// one symmetric knot vector, so patches conform.
 PatchResult buildMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & layout, const PatchOptions & opt);
 
+/// One Coons patch per block of the base complex (buildBlocks with corners: loop indices per loop);
+/// block sides are fitted like the edges of buildMultiPatch, interior sides to their chain of layout
+/// vertices. A folded block is cut along its middle chord and the patches rebuilt, at most maxRounds times.
+PatchResult buildBlockMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & layout,
+                                 const std::vector<std::vector<int>> & corners, const PatchOptions & opt,
+                                 int maxRounds = 5);
+
 /// Layout and multipatch; folded patches (det J <= 0) are repaired by splitting their boundary
-/// edges (with at least 8 loop points) and rebuilding, at most maxRounds times. If patches stay
-/// folded in a region with holes and lopt.patchSize is 0, the layout is rebuilt with the largest
-/// hole diameter as patch size. Returns the result with the largest min det J; layout receives its layout.
+/// edges (with at least 8 loop points) and rebuilding, at most maxRounds times. In a region with holes
+/// and lopt.patchSize 0, the layout is also rebuilt with the largest hole diameter as patch size if
+/// patches stay folded or the layout is coarsened. With Coarsen::Blocks, the repaired layout then gets
+/// block patches (buildBlockMultiPatch) if they are valid and within the tolerance. Returns the valid
+/// result with the fewest patches, else the one with the largest min det J; layout receives its layout.
 PatchResult buildRepairedMultiPatch(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
                                     const LayoutOptions & lopt, const PatchOptions & popt, QuadLayout & layout,
                                     int maxRounds = 5);

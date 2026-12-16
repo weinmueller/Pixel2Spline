@@ -14,7 +14,8 @@ add_library(p2s STATIC
     src/multipatch.cpp
     src/triangulate.cpp
     src/quadlayout.cpp
-    src/matching.cpp)
+    src/matching.cpp
+    src/blocks.cpp)
 target_compile_features(p2s PUBLIC cxx_std_17)
 target_include_directories(p2s PUBLIC src)
 target_include_directories(p2s SYSTEM PUBLIC ${GISMO_INCLUDE_DIRS})
@@ -32,7 +33,7 @@ set_target_properties(pixel2spline PROPERTIES BUILD_RPATH ${GISMO_LIBRARY_DIR})
 
 # Module tests: ctest --test-dir build
 enable_testing()
-foreach(t image boundary fitting triangulate matching quadlayout multipatch)
+foreach(t image boundary fitting triangulate matching quadlayout blocks multipatch)
     add_executable(test_${t} tests/test_${t}.cpp)
     target_link_libraries(test_${t} PRIVATE p2s)
     target_compile_definitions(test_${t} PRIVATE P2S_DATA_DIR="${CMAKE_SOURCE_DIR}/data")

@@ -262,9 +262,11 @@ int main()
         const p2s::Polyline square = samplePolygon({{{40, 40}}, {{40, 120}}, {{120, 120}}, {{120, 40}}}, ch);
         const p2s::Polyline round = circle(200, 200, 50, true);
         for (double z : {0.0, 40.0})
+            for (p2s::Coarsen cm : {p2s::Coarsen::None, p2s::Coarsen::Chords})
         {
             p2s::LayoutOptions ho;
             ho.patchSize = z;
+            ho.coarsen = cm;
             const p2s::QuadLayout L = p2s::buildQuadLayout({outer, square, round}, {co, ch, {}}, ho);
             checkLayout(L);
             CHECK(L.boundary.size() == 3);
@@ -281,7 +283,8 @@ int main()
                     polyArea += 0.5 * (a[0] * b[1] - b[0] * a[1]);
                 }
             CHECK_NEAR(layoutArea(L), polyArea, 1e-6 * polyArea);
-            CHECK_NEAR(polyArea, 90000.0 - 6400.0 - M_PI * 2500.0, 0.15 * M_PI * 2500.0);
+            if (cm == p2s::Coarsen::None) // collapsed layouts have coarser boundary polygons
+                CHECK_NEAR(polyArea, 90000.0 - 6400.0 - M_PI * 2500.0, 0.15 * M_PI * 2500.0);
             for (const auto & v : L.verts) // no vertex inside a hole
                 CHECK(!(v.p[0] > 41 && v.p[0] < 119 && v.p[1] > 41 && v.p[1] < 119) &&
                       std::hypot(v.p[0] - 200, v.p[1] - 200) > 49);
@@ -295,8 +298,9 @@ int main()
         CHECK_THROWS(p2s::buildQuadLayout({outer, square}, {co}, p2s::LayoutOptions()));
     }
 
-    // Matching against greedy pairing: never more quads (greedy is a candidate), still conforming and
-    // convex. The ring at patch size 80 pairs perfectly with matching, greedy leaves triangles.
+    // Matching against greedy pairing (without coarsening): never more quads (greedy is a candidate),
+    // still conforming and convex. The ring at patch size 80 pairs perfectly with matching, greedy
+    // leaves triangles.
     {
         std::vector<int> co, ch;
         const p2s::Polyline outer = samplePolygon({{{0, 0}}, {{300, 0}}, {{300, 300}}, {{0, 300}}}, co);
@@ -311,6 +315,7 @@ int main()
         {
             p2s::LayoutOptions m, g;
             m.patchSize = g.patchSize = c.z;
+            m.coarsen = g.coarsen = p2s::Coarsen::None;
             g.pairing = p2s::Pairing::Greedy;
             const p2s::QuadLayout lm = p2s::buildQuadLayout(c.loops, c.corners, m);
             const p2s::QuadLayout lgr = p2s::buildQuadLayout(c.loops, c.corners, g);
@@ -320,12 +325,43 @@ int main()
         }
         p2s::LayoutOptions m, g;
         m.patchSize = g.patchSize = 80;
+        m.coarsen = g.coarsen = p2s::Coarsen::None;
         g.pairing = p2s::Pairing::Greedy;
         const p2s::QuadLayout ring = p2s::buildQuadLayout(cases[3].loops, cases[3].corners, m);
         checkLayout(ring);
         CHECK(ring.triangles == 2 * ring.paired);
         CHECK(ring.quads.size() == static_cast<size_t>(ring.paired));
         CHECK(ring.quads.size() < p2s::buildQuadLayout(cases[3].loops, cases[3].corners, g).quads.size());
+    }
+    // Chord collapse: a square with a patch size collapses to 1 quad; an L-shape keeps its 6 corners
+    // (3 quads); extra vertices stay; every collapsed layout is conforming and convex.
+    {
+        std::vector<int> cs;
+        const p2s::Polyline sq = samplePolygon({{{0, 0}}, {{200, 0}}, {{200, 200}}, {{0, 200}}}, cs);
+        p2s::LayoutOptions o;
+        o.patchSize = 40;
+        o.coarsen = p2s::Coarsen::None;
+        const p2s::QuadLayout fine = p2s::buildQuadLayout(sq, cs, o);
+        o.coarsen = p2s::Coarsen::Chords;
+        const p2s::QuadLayout coarse = p2s::buildQuadLayout(sq, cs, o);
+        CHECK(fine.quads.size() >= 16);
+        CHECK(coarse.quads.size() == 1);
+        checkLayout(coarse);
+
+        const p2s::QuadLayout lc = p2s::buildQuadLayout(l, cl, o);
+        CHECK(lc.quads.size() == 3);
+        for (int c : cl)
+            CHECK(std::count_if(lc.boundary[0].begin(), lc.boundary[0].end(),
+                                [&](int v) { return lc.verts[v].loopIndex == c; }) == 1);
+        checkLayout(lc);
+
+        const std::vector<int> extra = {cs[0] + 50, cs[1] + 100};
+        const p2s::QuadLayout le = p2s::buildQuadLayout({sq}, {cs}, o, {extra});
+        for (int x : extra)
+            CHECK(std::count_if(le.boundary[0].begin(), le.boundary[0].end(),
+                                [&](int v) { return le.verts[v].loopIndex == x; }) == 1);
+        CHECK(le.quads.size() < fine.quads.size());
+        checkLayout(le);
     }
     return TEST_RESULT();
 }

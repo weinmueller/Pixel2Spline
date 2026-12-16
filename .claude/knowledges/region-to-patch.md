@@ -57,7 +57,7 @@ Scale: `L` from a scale measurement over all samples (plan 008): corner counts a
 
 ## Multipatch layout (not 4 corners, or `--patch-size`)
 
-Plans: `plans/003-triangulation-multipatch.md`, `plans/005-boundary-vertex-valence.md`, `plans/006-holes.md`, `plans/010-perfect-triangle-matching.md`. Files: `src/triangulate.*` (CDT wrapper), `src/matching.*`, `src/quadlayout.*`, `buildMultiPatch` and `buildRepairedMultiPatch` in `src/multipatch.cpp`. Every step works per loop (`LayoutVertex::loop`, `QuadLayout::boundary` per loop); a region with holes always uses the layout, never the single patch.
+Plans: `plans/003-triangulation-multipatch.md`, `plans/005-boundary-vertex-valence.md`, `plans/006-holes.md`, `plans/010-perfect-triangle-matching.md`, `plans/011-coarse-patch-layouts.md`. Files: `src/triangulate.*` (CDT wrapper), `src/matching.*`, `src/quadlayout.*`, `src/blocks.*`, `buildMultiPatch`, `buildBlockMultiPatch` and `buildRepairedMultiPatch` in `src/multipatch.cpp`. Every step works per loop (`LayoutVertex::loop`, `QuadLayout::boundary` per loop); a region with holes always uses the layout, never the single patch.
 
 1. **Boundary vertices**: corners (a loop with < 3 corners is completed to 3 start vertices: thirds of the arc length, or the midpoint of the longer arc for 2 corners); with `--patch-size h` each side split into `round(len/h)` equal arc-length pieces; pieces deviating from their chord by more than 0.2 × chord, or whose end tangents (chords over `w` points into the piece) differ by more than `--max-edge-turn` (90°, catches hooks the sagitta misses), are halved recursively.
 2. **Steiner points** (only with `h > 0`): grid of spacing `h` inside the outer loop and outside all holes, at least `0.6 h` from every loop.
@@ -89,6 +89,25 @@ Patch counts (z = `--patch-size`; greedy with 3-split before plan 010 / greedy w
 
 The tree keeps 66 of 908 triangles unpaired at z40 (non-convex or steep pairs at the jagged outline); their chords cause most of the remaining patches. Min det J rose on all samples (fewer thin split quads).
 
+## Coarsening (plan 011, `--coarsen blocks|chords|none`)
+
+- **Chord collapse** (`chords`, also first step of `blocks`): a chord (quad strip through opposite edges) is removed by merging the two ends of every edge it crosses. Admissible if the strip does not cross itself, two pinned boundary vertices (corners, fold-repair vertices) are not merged, every loop keeps ≥ 3 boundary vertices, merged boundary edges obey the sagitta / edge-turn rules, and after smoothing all quads are convex, no more quads fall below quality 0.3, and the steep-vertex rule holds. Greedy, longest chord first, until none is admissible.
+- **Base complex** (`blocks`, `buildBlocks`): singular vertices are interior ones with valence ≠ 4 and boundary ones with valence ≠ 3 or a detected corner (a corner in 2 quads must stay a patch corner: the side fit cannot follow its kink, and a 270° corner in 3 quads must cut, else the block is L-shaped). Separatrices run from every singular vertex along each interior edge straight through regular interior vertices to the boundary or the next singular vertex. Blocks are the quad components between separatrix and boundary edges; a block is accepted if its quads form a k × l grid without seam and each side lies wholly on the boundary or wholly inside. Otherwise it is cut along the middle chord of the placed part (a ring without singular vertices: first cut gives a strip with a seam, second cut two blocks), and as a last resort its quads become blocks. Every block side then matches exactly one neighbour side: no T-junctions.
+- **Block patches** (`buildBlockMultiPatch`): the per-quad construction with block sides (vertex chains) instead of edges; `buildMultiPatch` is the special case of 1 × 1 blocks. Interior sides of more than one edge are fitted to the chain of layout vertices (8 points per edge, fixed ends, tolerance as the boundary) and add their knots to the class. A folded block is cut along its middle chord (the cut runs on through neighbouring blocks) for up to 5 rounds. `buildRepairedMultiPatch` keeps the block result only if it is valid and within max(tolerance, quad error); else the quads.
+
+Patch counts (all valid, max error ≤ 1 px; `none` = plan 010):
+
+| Sample | z | none | chords | blocks |
+|---|---|---|---|---|
+| curved_region | 40 / 80 | 41 / 10 | 2 / 2 | 1 / 1 |
+| annulus | 0 / 40 / 80 | 6 / 18 / 10 | 6 / 6 / 8 | 2 / 2 / 2 |
+| plate_holes | 0 / 40 / 80 | 12 / 31 / 12 | 12 / 19 / 12 | 11 / 18 / 11 |
+| l_shape_hole | 0 / 40 / 80 | 14 / 29 / 11 | 11 / 10 / 10 | 10 / 8 / 8 |
+| weihnachtsbaum | 0 / 40 / 80 | 11 / 741 / 194 | 8 / 97 / 32 | 8 / 97 / 32 |
+| wal (`-b 255 --smooth 14`) | 80 | 78 | 62 | 62 |
+
+After chord collapse the layouts of jagged outlines are already coarse and dense in singular vertices (wal z80: 43 of 85 vertices, among them 24 corners with valence ≠ 2 and 9 interior vertices of valence 3, 5, 6; tree z40: 45 of 118), so the base complex cuts every quad; ignoring the corner rule would only give 54 on the whale. Blocks pay off on regular regions (rings, holes). Fewer patches there need fewer singular vertices (moving or pairing valence-3/5 vertices) or T-junctions.
+
 ## Barrier optimization
 
 `gsBarrierPatch<2>(mp, true)` (patch-wise, interfaces fixed). Global mode (`false`, free interfaces), see plan 004:
@@ -100,6 +119,6 @@ The tree keeps 66 of 908 triangles unpaired at z40 (non-convex or steep pairs at
 - Holes in outline mode (nested strokes) are not supported. Contours that touch themselves in a single pixel or run through one-pixel-wide parts are rejected (plan 009); `--smooth` resolves them only by changing the shape.
 - Fold repair only splits boundary edges; a fold away from the boundary or in a region without holes at `--patch-size 0` is reported, not repaired.
 - The fold in `curved_region.png --patch-size 80` (plan 003) was attributed to a straight interior edge next to a concave boundary edge; the real cause was a steep boundary vertex in a single quad (fixed in plan 005).
-- Leftover triangles still split one chord each (tree z40: 741 patches for 908 triangles). Quad strip (chord) removal is not implemented.
+- Block merging gains nothing on jagged outlines (tree, whale): too many singular vertices after chord collapse (see Coarsening).
 - Fill/outline detection uses fixed thresholds (`0.2`, `0.15`); a thick outline drawing may be taken for a filled ring (`--region outline`).
 - Rounded corners are cut to a kink (plan 008): the boundary deviates there by up to a few pixels (`corner trim`). Treating a rounded tip as smooth (≥ 2 quads, no deviation) is not implemented.

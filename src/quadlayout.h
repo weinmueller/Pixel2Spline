@@ -9,6 +9,14 @@
 namespace p2s
 {
 
+/// How the quad layout is coarsened after it is built.
+enum class Coarsen
+{
+    Blocks, ///< Chords, then one patch per block of the base complex (buildRepairedMultiPatch)
+    Chords, ///< collapse quad strips (chords) while quality and boundary rules allow it
+    None    ///< keep the layout
+};
+
 /// How triangles are paired into quads.
 enum class Pairing
 {
@@ -26,6 +34,8 @@ struct LayoutOptions
     int    angleWindow = 8;  ///< loop points on each side for the boundary angle
     Pairing pairing = Pairing::Matching;
     int    refineRounds = 6; ///< matching: rounds of splitting boundary edges of unpaired triangles
+    Coarsen coarsen = Coarsen::Blocks;
+    double minCollapseQuality = 0.3; ///< chord collapse: quads below this quality must not get worse or more
 };
 
 struct LayoutVertex
@@ -58,7 +68,8 @@ struct QuadLayout
 /// starts from 3 points equally spaced by arc length (keeping its corners). Every boundary vertex
 /// with an interior angle above opt.maxBoundaryAngle (corners: above max(opt.maxBoundaryAngle, 180))
 /// is covered by at least two quads; throws if that fails.
-/// extra[l] (optional): additional boundary vertex indices of loop l.
+/// extra[l] (optional): additional boundary vertex indices of loop l; like corners, a chord collapse
+/// (opt.coarsen) never removes them.
 QuadLayout buildQuadLayout(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
                            const LayoutOptions & opt, const std::vector<std::vector<int>> & extra = {});
 

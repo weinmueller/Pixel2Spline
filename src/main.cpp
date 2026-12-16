@@ -36,11 +36,19 @@ p2s::Pairing parsePairing(const std::string & s)
     throw std::runtime_error("unknown --pairing '" + s + "' (matching, greedy)");
 }
 
+p2s::Coarsen parseCoarsen(const std::string & s)
+{
+    if (s == "blocks") return p2s::Coarsen::Blocks;
+    if (s == "chords") return p2s::Coarsen::Chords;
+    if (s == "none")   return p2s::Coarsen::None;
+    throw std::runtime_error("unknown --coarsen '" + s + "' (blocks, chords, none)");
+}
+
 } // namespace
 
 int main(int argc, char * argv[])
 {
-    std::string input, output = "curve", inputMode = "auto", pairing = "matching";
+    std::string input, output = "curve", inputMode = "auto", pairing = "matching", coarsen = "blocks";
     index_t degree = 3, maxCtrl = 200, threshold = 128, spur = 10, cornerWindow = 0, minHole = -1;
     real_t tol = 1.0, cornerAngle = 30, patchSize = 0, maxBoundaryAngle = 150, maxEdgeTurn = 90,
            cornerScale = 32, cornerFitTol = 2, smooth = 0;
@@ -68,6 +76,7 @@ int main(int argc, char * argv[])
     cmd.addReal("", "max-boundary-angle", "Patch mode, not 4 corners: boundary points with a larger interior angle (degrees) get >= 2 patches", maxBoundaryAngle);
     cmd.addReal("", "max-edge-turn", "Patch mode, not 4 corners: split boundary edges turning more (degrees)", maxEdgeTurn);
     cmd.addString("", "pairing", "Patch mode, not 4 corners: triangle pairing, matching or greedy", pairing);
+    cmd.addString("", "coarsen", "Patch mode, not 4 corners: layout coarsening, blocks (chords, then one patch per block), chords (collapse quad strips) or none", coarsen);
     cmd.addReal("z", "patch-size", "Patch mode, not 4 corners: target patch size in pixels (0: corners only)", patchSize);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
@@ -124,13 +133,16 @@ int main(int argc, char * argv[])
                 lopt.maxEdgeTurn = maxEdgeTurn;
                 lopt.angleWindow = window;
                 lopt.pairing = parsePairing(pairing);
+                lopt.coarsen = parseCoarsen(coarsen);
                 p2s::QuadLayout layout;
                 res = p2s::buildRepairedMultiPatch(loops, corners, lopt, popt, layout);
                 gsInfo << "layout      : " << layout.triangles << " triangles, " << layout.paired
                        << " pairs (" << layout.triangles - 2 * layout.paired << " unpaired) -> "
                        << layout.quads.size() << " quads";
+                if (res.mp.nPatches() != layout.quads.size())
+                    gsInfo << " -> " << res.mp.nPatches() << " blocks";
                 if (res.patchSize != patchSize)
-                    gsInfo << " (patch size " << res.patchSize << " px chosen to avoid folds)";
+                    gsInfo << " (patch size " << res.patchSize << " px chosen from the holes)";
                 gsInfo << "\n";
             }
             const double maxErr = *std::max_element(res.sideMaxErr.begin(), res.sideMaxErr.end());
