@@ -971,7 +971,7 @@ QuadLayout collapseChords(const Region & R, const LayoutOptions & opt, QuadLayou
 
 QuadLayout coarsen(const Region & R, const LayoutOptions & opt, QuadLayout L)
 {
-    return opt.coarsen == Coarsen::Chords ? collapseChords(R, opt, std::move(L)) : L;
+    return opt.coarsen != Coarsen::None ? collapseChords(R, opt, std::move(L)) : L;
 }
 
 } // namespace

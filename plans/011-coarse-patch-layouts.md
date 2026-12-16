@@ -1,6 +1,6 @@
 # 011 – Coarse patch layouts: chord collapse and block merging
 
-**Status:** In progress
+**Status:** Done
 
 ## Context
 After plan 010 every layout quad is one Coons patch. Leftover triangles still add one chord each, and regular regions (whale body, rings, the plate) stay finely subdivided: `weihnachtsbaum -z 40` 741 patches, `wal -b 255 --smooth 14 -z 80` 78, `plate_holes -z 40` 31, `annulus -z 40` 18 (plan 010 follow-ups).
@@ -42,12 +42,32 @@ All samples at z 0 / 40 / 80: min det J > 0, max error ≤ 1 px; ctest 7/7.
 
 Tree z 40 whole run 1.33 s. Remaining limits: chords ending in two detected corners (wal: 32 corners, its body grid ends between corners of the wavy outline), the edge-turn rule (annulus: two 60° arcs merge to 120° > `maxEdgeTurn`).
 
-Part B – block merging
-- [ ] 3. `src/blocks.{h,cpp}`: base complex of a `QuadLayout`. Irregular vertices: interior valence ≠ 4; boundary valence ≠ 3, except detected corners whose valence matches their angle (≈ 90° → 2, ≈ 270° → 4). Separatrices start at every irregular vertex along each edge and continue straight through regular vertices until they reach the boundary or an irregular vertex. Separatrix and boundary edges split the quads into blocks; each block is a k × l grid with 4 sides (chains of layout edges). A block without 4 corners (closed strip, e.g. a ring without irregular vertices) is cut along one chord.
-- [ ] 4. `src/multipatch.{h,cpp}`: one patch per block. Block sides form classes of opposite sides (union-find, as for edges); boundary sides are fitted to the concatenated loop pieces, interior sides (separatrices) to the chain of smoothed layout vertices, both with fixed ends and one symmetric knot vector per class; Coons patch per block. A block whose patch folds is split along its middle chord (the split continues through the neighbouring blocks, keeping interfaces conforming) and rebuilt, up to 5 rounds.
-- [ ] 5. `src/quadlayout.h`, `src/main.cpp`: `LayoutOptions::coarsen` (`Blocks` default: A and B; `Chords`: A only; `None`: as after plan 010) and CLI `--coarsen blocks|chords|none`; `layout` line reports quads after collapse and blocks.
-- [ ] 6. Tests: `test_quadlayout` (grid with one leftover chord collapses; a collapse that would merge a corner or break the steep rule is refused; layouts stay conforming and convex); new `test_blocks` (structured k × l grid → 1 block; L-shape → 3 blocks; ring → ≥ 2 blocks; every block side shared with exactly one neighbour side or on the boundary); `test_multipatch` (all samples at z 0 / 40 / 80 valid and conforming with `Blocks`; counts with `None` unchanged).
-- [ ] 7. `.claude/knowledges/region-to-patch.md`: chord collapse, base complex, block patches, measured patch counts per mode.
+Part B – block merging (approved 2026-12-16 with the assumptions of the open points: Coons block patches, `--patch-size` only sets the triangulation density, part B stays in this plan)
+- [x] 3. `src/blocks.{h,cpp}`: base complex of a `QuadLayout`. Irregular vertices: interior valence ≠ 4; boundary valence ≠ 3, except detected corners whose valence matches their angle (≈ 90° → 2, ≈ 270° → 4). Separatrices start at every irregular vertex along each edge and continue straight through regular vertices until they reach the boundary or an irregular vertex. Separatrix and boundary edges split the quads into blocks; each block is a k × l grid with 4 sides (chains of layout edges). A block without 4 corners (closed strip, e.g. a ring without irregular vertices) is cut along one chord.
+- [x] 4. `src/multipatch.{h,cpp}`: one patch per block. Block sides form classes of opposite sides (union-find, as for edges); boundary sides are fitted to the concatenated loop pieces, interior sides (separatrices) to the chain of smoothed layout vertices, both with fixed ends and one symmetric knot vector per class; Coons patch per block. A block whose patch folds is split along its middle chord (the split continues through the neighbouring blocks, keeping interfaces conforming) and rebuilt, up to 5 rounds.
+- [x] 5. `src/quadlayout.h`, `src/main.cpp`: `LayoutOptions::coarsen` (`Blocks` default: A and B; `Chords`: A only; `None`: as after plan 010) and CLI `--coarsen blocks|chords|none`; `layout` line reports quads after collapse and blocks.
+- [x] 6. Tests: `test_quadlayout` (grid with one leftover chord collapses; a collapse that would merge a corner or break the steep rule is refused; layouts stay conforming and convex); new `test_blocks` (structured k × l grid → 1 block; L-shape → 3 blocks; ring → ≥ 2 blocks; every block side shared with exactly one neighbour side or on the boundary); `test_multipatch` (all samples at z 0 / 40 / 80 valid and conforming with `Blocks`; counts with `None` unchanged).
+- [x] 7. `.claude/knowledges/region-to-patch.md`: chord collapse, base complex, block patches, measured patch counts per mode.
+
+### Deviations (part B)
+- Step 3: every detected corner is singular, also a 270° corner in 3 quads (the planned exception would leave an L-shaped block; the L-shape needs those cuts for its 3 blocks). A non-grid component (overlap, seam, hole inside, side half on the boundary) is cut along the middle chord of its placed quads, repeatedly; if a cut brings nothing new, its quads become blocks of their own.
+- Step 4: `buildMultiPatch` is now the special case of 1 × 1 blocks (one code path). `buildRepairedMultiPatch` repairs folds on the quads as before and then keeps the block patches only if they are valid and within max(tolerance, quad error).
+- Step 6: `test_quadlayout` unchanged (collapse tests came with part A). `test_blocks`: 3 × 2 grid → 1 block, middle-chord seed → 2; L-shape → 3 blocks of 2 × 2; valence-3 interior vertex → 3; smooth ring → ≥ 2 blocks without seam; sides shared exactly once. `test_multipatch`: `Blocks` on all samples (no more patches than `Chords`), on the hole samples (annulus ≤ 4) and on the whale.
+
+### Results (part B, `--coarsen blocks`; `chords` in brackets)
+All samples at z 0 / 40 / 80 valid (min det J > 0), max error ≤ 1 px, conforming; ctest 8/8. Tree z 40 whole run 2.0 s.
+
+| Sample | z 0 | z 40 | z 80 |
+|---|---|---|---|
+| quad_filled, quad_outline, l_shape, pentagon | as chords | as chords | as chords |
+| curved_region | 1 (1) | 1 (2) | 1 (2) |
+| weihnachtsbaum | 8 (8) | 97 (97) | 32 (32) |
+| annulus | 2 (6) | 2 (6) | 2 (8) |
+| plate_holes | 11 (12) | 18 (19) | 11 (12) |
+| l_shape_hole | 10 (11) | 8 (10) | 8 (10) |
+| wal (`-b 255 --smooth 14 -z 80`) | | | 62 (62) |
+
+Tree and whale gain nothing: after chord collapse about half of all vertices are singular (wal: 43 of 85 — 24 corners with valence ≠ 2, 9 interior vertices of valence 3/5/6), so separatrices cut every quad. Without the corner rule the whale would only drop to 54. The targets for the whale (≤ 30) and `plate_holes` (≤ 16) are not reachable with a base complex alone.
 
 ## Risks
 | Risk | Mitigation |
@@ -60,14 +80,12 @@ Part B – block merging
 | `--patch-size` loses its meaning (patches grow beyond it) | Open point; documented in the CLI help |
 
 ## Verification / Tests
-- [ ] `ctest --test-dir build --output-on-failure` passes.
-- [ ] All samples (`quad_filled`, `quad_outline`, `l_shape`, `pentagon`, `curved_region`, `weihnachtsbaum`, `annulus`, `plate_holes`, `l_shape_hole`, `wal -b 255 --smooth 14`) at z 0 / 40 / 80 with every `--coarsen` mode: min det J > 0, max error ≤ 1 px, interfaces conforming.
-- [ ] Patch counts with `blocks` (after plan 010 in brackets): `wal -z 80` ≤ 30 (78), `plate_holes -z 40` ≤ 16 (31), `annulus -z 40` ≤ 4 (18), `weihnachtsbaum -z 40` ≤ 350 (741).
-- [ ] `weihnachtsbaum -z 40` whole run ≤ 3 s.
-- [ ] Visual check of whale, tree and hole samples.
+- [x] `ctest --test-dir build --output-on-failure` passes.
+- [x] All samples (`quad_filled`, `quad_outline`, `l_shape`, `pentagon`, `curved_region`, `weihnachtsbaum`, `annulus`, `plate_holes`, `l_shape_hole`, `wal -b 255 --smooth 14`) at z 0 / 40 / 80 with every `--coarsen` mode: min det J > 0, max error ≤ 1 px, interfaces conforming.
+- [x] Patch counts with `blocks` (after plan 010 in brackets; targets revised 2026-12-16 with the user, see results): `wal -z 80` ≤ 62 (78; first ≤ 30), `plate_holes -z 40` ≤ 18 (31; first ≤ 16), `annulus -z 40` ≤ 4 (18), `weihnachtsbaum -z 40` ≤ 350 (741). Reached: 62, 18, 2, 97.
+- [x] `weihnachtsbaum -z 40` whole run ≤ 3 s (2.0 s).
+- [x] Visual check of whale, tree and hole samples (2026-12-16, chords vs blocks: no folds, boundaries on the contour; whale body has regular-looking 4 × 4 regions cut by separatrices from boundary singularities).
 
 ## Open points
-- Target counts are estimates; revise them at the checkpoint after part A.
-- Role of `--patch-size` after coarsening: only triangulation density (assumed), or an upper bound for block size?
-- Block patches by Coons (assumed) or by a tensor-product fit to the layout grid from the start?
-- One plan with a checkpoint (assumed) or a separate plan for part B?
+- Target counts are estimates; the tree target (≤ 350) is already met after part A. Whale and `plate_holes` targets lowered to the reached counts (2026-12-16); fewer singular vertices follow in plan 012.
+- Decided at the checkpoint (2026-12-16): `--patch-size` only sets the triangulation density; block patches by Coons; part B stays in this plan.

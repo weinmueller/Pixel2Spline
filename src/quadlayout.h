@@ -12,6 +12,7 @@ namespace p2s
 /// How the quad layout is coarsened after it is built.
 enum class Coarsen
 {
+    Blocks, ///< Chords, then one patch per block of the base complex (buildRepairedMultiPatch)
     Chords, ///< collapse quad strips (chords) while quality and boundary rules allow it
     None    ///< keep the layout
 };
@@ -33,7 +34,7 @@ struct LayoutOptions
     int    angleWindow = 8;  ///< loop points on each side for the boundary angle
     Pairing pairing = Pairing::Matching;
     int    refineRounds = 6; ///< matching: rounds of splitting boundary edges of unpaired triangles
-    Coarsen coarsen = Coarsen::Chords;
+    Coarsen coarsen = Coarsen::Blocks;
     double minCollapseQuality = 0.3; ///< chord collapse: quads below this quality must not get worse or more
 };
 

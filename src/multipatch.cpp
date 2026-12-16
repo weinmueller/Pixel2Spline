@@ -1,5 +1,6 @@
 #include "multipatch.h"
 
+#include "blocks.h"
 #include "boundary.h"
 
 #include <algorithm>
@@ -184,116 +185,187 @@ PatchResult buildMultiPatch(const Polyline & loop, const QuadLayout & L, const P
     return buildMultiPatch(std::vector<Polyline>{loop}, L, opt);
 }
 
-PatchResult buildMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & L, const PatchOptions & opt)
+namespace
+{
+
+// Polyline through the vertices, n points per edge.
+Polyline chainLine(const QuadLayout & L, const std::vector<int> & chain, int n = 8)
+{
+    Polyline line;
+    for (size_t t = 0; t + 1 < chain.size(); ++t)
+    {
+        const Point2 & a = L.verts[chain[t]].p, & b = L.verts[chain[t + 1]].p;
+        for (int k = 0; k < n; ++k)
+            line.pts.push_back({a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n});
+    }
+    line.pts.push_back(L.verts[chain.back()].p);
+    return line;
+}
+
+// One Coons patch per block. Block sides (vertex chains) on the boundary are fitted to their loop piece,
+// interior ones to the chain of layout vertices (straight for a single edge). Opposite block sides
+// share one symmetric knot vector, so patches conform.
+PatchResult blockPatches(const std::vector<Polyline> & loops, const QuadLayout & L, const std::vector<Block> & blocks,
+                         const PatchOptions & opt)
 {
     const auto trimAt = [&](int v) { return trimOf(opt, L.verts[v].loop, L.verts[v].loopIndex); };
     FitOptions fo = opt.fit;
     fo.fixEnds = true;
     const int p = fo.degree;
 
-    // Edges in canonical direction (lower vertex id first); opposite quad edges form classes.
-    std::map<std::pair<int, int>, int> edgeId;
-    std::vector<std::pair<int, int>> edges;
-    const auto id = [&](int a, int b) {
-        const auto k = std::make_pair(std::min(a, b), std::max(a, b));
-        const auto it = edgeId.find(k);
-        if (it != edgeId.end()) return it->second;
-        edges.push_back(k);
-        return edgeId[k] = static_cast<int>(edges.size()) - 1;
+    // Sides in canonical direction (lower end vertex first); opposite block sides form classes.
+    std::map<std::vector<int>, int> sideId;
+    std::vector<std::vector<int>> chains;
+    const auto id = [&](std::vector<int> c) {
+        std::vector<int> r(c.rbegin(), c.rend());
+        if (c.front() > c.back() || (c.front() == c.back() && r < c))
+            c.swap(r);
+        const auto it = sideId.find(c);
+        if (it != sideId.end()) return it->second;
+        chains.push_back(c);
+        return sideId[c] = static_cast<int>(chains.size()) - 1;
     };
-    std::vector<std::array<int, 4>> quadEdges;
-    for (const auto & q : L.quads)
-        quadEdges.push_back({id(q[0], q[1]), id(q[1], q[2]), id(q[2], q[3]), id(q[3], q[0])});
-    const int ne = static_cast<int>(edges.size());
-    std::vector<int> parent(ne);
-    for (int e = 0; e < ne; ++e) parent[e] = e;
+    std::vector<std::array<int, 4>> blockSides;
+    for (const Block & b : blocks)
+        blockSides.push_back({id(b.side(0)), id(b.side(1)), id(b.side(2)), id(b.side(3))});
+    const int ns = static_cast<int>(chains.size());
+    std::vector<int> parent(ns);
+    for (int e = 0; e < ns; ++e) parent[e] = e;
     std::function<int(int)> find = [&](int e) { return parent[e] == e ? e : parent[e] = find(parent[e]); };
-    for (const auto & qe : quadEdges)
+    for (const auto & bs : blockSides)
     {
-        parent[find(qe[0])] = find(qe[2]);
-        parent[find(qe[1])] = find(qe[3]);
+        parent[find(bs[0])] = find(bs[2]);
+        parent[find(bs[1])] = find(bs[3]);
     }
 
-    // Data of boundary edges, in canonical direction.
-    std::vector<Polyline> data(ne), full(ne);
-    std::vector<char> onBoundary(ne, 0);
-    for (int e = 0; e < ne; ++e)
+    // Data of the sides, in canonical direction.
+    std::vector<Polyline> data(ns), full(ns);
+    std::vector<char> onBoundary(ns, 0);
+    for (int e = 0; e < ns; ++e)
     {
-        const auto [a, b] = edges[e];
-        if (!L.isBoundaryEdge(a, b)) continue;
+        const std::vector<int> & c = chains[e];
+        const int a = c.front(), b = c.back();
+        if (!L.isBoundaryEdge(c[0], c[1]))
+        {
+            data[e] = chainLine(L, c);
+            continue;
+        }
         onBoundary[e] = 1;
         const Polyline & loop = loops.at(L.verts[a].loop);
         const int la = L.verts[a].loopIndex, lb = L.verts[b].loopIndex;
-        full[e] = L.isForwardBoundaryEdge(a, b) ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
+        full[e] = L.isForwardBoundaryEdge(c[0], c[1]) ? loopPiece(loop, la, lb) : reversed(loopPiece(loop, lb, la));
         data[e] = trimmedPiece(full[e], trimAt(a), trimAt(b));
     }
 
-    // One symmetric knot vector per class, from the adaptive fits of its boundary edges. Merging and
-    // symmetrizing can miss the tolerance; then the class is fitted again with a tighter one.
+    // One symmetric knot vector per class, from the adaptive fits of its sides (boundary sides and
+    // interior chains). Merging and symmetrizing can miss the tolerance; then the class is fitted
+    // again with a tighter one.
     std::map<int, double> classTol;
     std::map<int, gsKnotVector<>> classKv;
     PatchResult res;
-    std::vector<gsBSpline<>> curve(ne);
+    std::vector<gsBSpline<>> curve(ns);
     for (int round = 0;; ++round)
     {
         classKv.clear();
-        for (int e = 0; e < ne; ++e)
+        for (int e = 0; e < ns; ++e)
         {
             auto it = classKv.find(find(e));
             if (it == classKv.end())
                 it = classKv.emplace(find(e), gsKnotVector<>(0, 1, 0, p + 1)).first;
-            if (onBoundary[e])
+            if (onBoundary[e] || chains[e].size() > 2)
             {
                 FitOptions fc = fo;
-                fc.tol = classTol.count(find(e)) ? classTol[find(e)] : fo.tol;
+                if (onBoundary[e] && classTol.count(find(e))) fc.tol = classTol[find(e)];
                 it->second = mergeKnots(it->second, fitCurve(data[e], fc).curve.knots());
             }
         }
         for (auto & [c, kv] : classKv)
             kv = symmetricKnots(kv);
 
-        // Final edge curves.
+        // Final side curves.
         res = PatchResult();
         std::set<int> missed;
-        for (int e = 0; e < ne; ++e)
+        for (int e = 0; e < ns; ++e)
         {
             const gsKnotVector<> & kv = classKv.at(find(e));
+            const std::vector<int> & c = chains[e];
             if (onBoundary[e])
             {
                 const FitResult r = fitCurveWithKnots(data[e], kv, fo);
                 curve[e] = r.curve;
                 res.sideMaxErr.push_back(r.maxErr);
-                if (trimAt(edges[e].first) > 0 || trimAt(edges[e].second) > 0)
+                if (trimAt(c.front()) > 0 || trimAt(c.back()) > 0)
                     res.trimDev = std::max(res.trimDev, maxDistance(r.curve, full[e]));
                 if (r.maxErr > fo.tol)
                     missed.insert(find(e));
             }
+            else if (c.size() > 2)
+                curve[e] = fitCurveWithKnots(data[e], kv, fo).curve;
             else
-                curve[e] = straightLine(L.verts[edges[e].first].p, L.verts[edges[e].second].p, kv);
+                curve[e] = straightLine(L.verts[c.front()].p, L.verts[c.back()].p, kv);
         }
         if (missed.empty() || round == 5)
             break;
         for (int c : missed)
             classTol[c] = 0.7 * (classTol.count(c) ? classTol[c] : fo.tol);
     }
-    const auto oriented = [&](int a, int b) { // curve from vertex a to vertex b
-        const gsBSpline<> & c = curve[edgeId.at({std::min(a, b), std::max(a, b)})];
-        return a < b ? c : reversedOnSameKnots(c);
+    const auto oriented = [&](const std::vector<int> & c) { // curve along the chain c
+        const int e = sideId.count(c) ? sideId.at(c) : sideId.at(std::vector<int>(c.rbegin(), c.rend()));
+        return chains[e] == c ? curve[e] : reversedOnSameKnots(curve[e]);
     };
 
-    for (const auto & q : L.quads)
+    for (const Block & b : blocks)
     {
         gsMultiPatch<> bnd; // west, east, south, north
-        bnd.addPatch(oriented(q[0], q[3]));
-        bnd.addPatch(oriented(q[1], q[2]));
-        bnd.addPatch(oriented(q[0], q[1]));
-        bnd.addPatch(oriented(q[3], q[2]));
+        bnd.addPatch(oriented(b.side(3)));
+        bnd.addPatch(oriented(b.side(1)));
+        bnd.addPatch(oriented(b.side(0)));
+        bnd.addPatch(oriented(b.side(2)));
         gsCoonsPatch<real_t> coons(bnd);
         coons.compute();
         res.mp.addPatch(coons.result().clone());
     }
     finish(res, opt);
     return res;
+}
+
+} // namespace
+
+PatchResult buildMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & L, const PatchOptions & opt)
+{
+    std::vector<Block> blocks;
+    for (size_t k = 0; k < L.quads.size(); ++k)
+    {
+        const auto & q = L.quads[k];
+        blocks.push_back({{{q[0], q[3]}, {q[1], q[2]}}, {static_cast<int>(k)}});
+    }
+    return blockPatches(loops, L, blocks, opt);
+}
+
+PatchResult buildBlockMultiPatch(const std::vector<Polyline> & loops, const QuadLayout & L,
+                                 const std::vector<std::vector<int>> & corners, const PatchOptions & opt,
+                                 int maxRounds)
+{
+    std::vector<std::pair<int, int>> seeds;
+    for (int round = 0;; ++round)
+    {
+        const std::vector<Block> blocks = buildBlocks(L, corners, seeds);
+        PatchResult res = blockPatches(loops, L, blocks, opt);
+        if (res.minDetJ > 0 || round == maxRounds)
+            return res;
+        bool split = false;
+        for (size_t k = 0; k < blocks.size(); ++k)
+        {
+            std::pair<int, int> e;
+            if (minJacobianDet(res.mp.patch(k)) <= 0 && middleChord(blocks[k], e))
+            {
+                seeds.push_back(e);
+                split = true;
+            }
+        }
+        if (!split)
+            return res;
+    }
 }
 
 namespace
@@ -346,6 +418,22 @@ PatchResult repairRounds(const std::vector<Polyline> & loops, const std::vector<
     }
 }
 
+double maxError(const PatchResult & r)
+{
+    return r.sideMaxErr.empty() ? 0 : *std::max_element(r.sideMaxErr.begin(), r.sideMaxErr.end());
+}
+
+// Fold repair on the quads; with Coarsen::Blocks, then block patches if they are valid and as accurate.
+PatchResult quadsOrBlocks(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
+                          const LayoutOptions & lopt, const PatchOptions & popt, QuadLayout & L, int maxRounds)
+{
+    PatchResult quads = repairRounds(loops, corners, lopt, popt, L, maxRounds);
+    if (lopt.coarsen != Coarsen::Blocks || quads.minDetJ <= 0)
+        return quads;
+    PatchResult blocks = buildBlockMultiPatch(loops, L, corners, popt);
+    return blocks.minDetJ > 0 && maxError(blocks) <= std::max(popt.fit.tol, maxError(quads)) ? blocks : quads;
+}
+
 // Diameter of the circle with the polygon's area.
 double equivalentDiameter(const Polyline & loop)
 {
@@ -361,7 +449,7 @@ double equivalentDiameter(const Polyline & loop)
 PatchResult buildRepairedMultiPatch(const std::vector<Polyline> & loops, const std::vector<std::vector<int>> & corners,
                                     const LayoutOptions & lopt, const PatchOptions & popt, QuadLayout & L, int maxRounds)
 {
-    PatchResult res = repairRounds(loops, corners, lopt, popt, L, maxRounds);
+    PatchResult res = quadsOrBlocks(loops, corners, lopt, popt, L, maxRounds);
     res.patchSize = lopt.patchSize;
     if (lopt.patchSize > 0 || loops.size() < 2 || (res.minDetJ > 0 && lopt.coarsen == Coarsen::None))
         return res;
@@ -369,7 +457,7 @@ PatchResult buildRepairedMultiPatch(const std::vector<Polyline> & loops, const s
     for (size_t l = 1; l < loops.size(); ++l)
         auto_.patchSize = std::max(auto_.patchSize, equivalentDiameter(loops[l]));
     QuadLayout L2;
-    PatchResult res2 = repairRounds(loops, corners, auto_, popt, L2, maxRounds);
+    PatchResult res2 = quadsOrBlocks(loops, corners, auto_, popt, L2, maxRounds);
     res2.patchSize = auto_.patchSize;
     // Coarsened: a valid layout from the hole diameter may also have fewer patches.
     const bool better = res.minDetJ > 0 ? res2.minDetJ > 0 && res2.mp.nPatches() < res.mp.nPatches()
