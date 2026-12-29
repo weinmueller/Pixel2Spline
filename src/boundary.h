@@ -17,12 +17,29 @@ struct Boundary
     RegionInput mode = RegionInput::Fill; ///< detected (or forced) input mode
 };
 
+/// Figures of the single black region of an image that tell how it is drawn (plan 013).
+struct StrokeFigures
+{
+    int black    = 0; ///< black pixels
+    int enclosed = 0; ///< largest white area (4-connected) enclosed by the region
+    int skeleton = 0; ///< pixels of its centreline after skeletonize; 0 if not measured
+
+    /// Mean stroke width in pixels: black / skeleton.
+    double width() const { return skeleton > 0 ? static_cast<double>(black) / skeleton : 0; }
+};
+
+/// Measures the largest black region; throws like extractBoundary if there is none or several of similar size.
+StrokeFigures measureStroke(const BinaryImage & img, int maxSpurLength);
+
+/// Outline rule (plan 006): the region encloses a white area of at least 20 % of its own and its
+/// mean stroke width is below 0.15 times the square root of that area.
+bool isOutline(const StrokeFigures & f);
+
 /// Extracts the closed boundary loops of the single region in the image; the region lies left of
 /// every loop. Fill: outer contour of the largest black component plus the inner contour of every
 /// enclosed white component (4-connected) of at least minHoleArea pixels (negative: 0.5 % of the
 /// black area, at least 10). Outline: centreline of a closed stroke, no holes.
-/// Auto: outline if the component encloses a white area of at least 20 % of its own and its mean
-/// stroke width is below 0.15 times the square root of that area.
+/// Auto: outline if isOutline holds.
 /// Throws if several regions are of similar size or the outline is not closed.
 Boundary extractBoundary(const BinaryImage & img, RegionInput mode, int maxSpurLength,
                          int minHoleArea = -1);
