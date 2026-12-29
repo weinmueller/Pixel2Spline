@@ -1,6 +1,8 @@
 #include "image.h"
 
 #include <cmath>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -9,22 +11,42 @@
 namespace p2s
 {
 
-BinaryImage loadBinaryImage(const std::string & path, int threshold)
+namespace
 {
-    int w, h, n;
-    unsigned char * px = stbi_load(path.c_str(), &w, &h, &n, 2); // grey + alpha
-    if (!px)
-        throw std::runtime_error("cannot read image '" + path + "': " + stbi_failure_reason());
 
+// Takes ownership of px (grey + alpha, as returned by stbi_load*).
+BinaryImage binarize(unsigned char * px, int w, int h, int threshold)
+{
+    const std::unique_ptr<unsigned char, void (*)(void *)> owner(px, stbi_image_free);
     BinaryImage img;
     img.width  = w;
     img.height = h;
     img.data.resize(static_cast<size_t>(w) * h);
     for (size_t i = 0; i < img.data.size(); ++i)
         img.data[i] = px[2 * i] < threshold && px[2 * i + 1] >= 128; // transparent = background
-
-    stbi_image_free(px);
     return img;
+}
+
+} // namespace
+
+BinaryImage loadBinaryImage(const std::string & path, int threshold)
+{
+    int w, h, n;
+    unsigned char * px = stbi_load(path.c_str(), &w, &h, &n, 2); // grey + alpha
+    if (!px)
+        throw std::runtime_error("cannot read image '" + path + "': " + stbi_failure_reason());
+    return binarize(px, w, h, threshold);
+}
+
+BinaryImage decodeBinaryImage(const unsigned char * bytes, size_t size, int threshold)
+{
+    if (size > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("cannot read image: too large");
+    int w, h, n;
+    unsigned char * px = stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h, &n, 2);
+    if (!px)
+        throw std::runtime_error(std::string("cannot read image: ") + stbi_failure_reason());
+    return binarize(px, w, h, threshold);
 }
 
 void smoothBinaryImage(BinaryImage & img, double sigma)

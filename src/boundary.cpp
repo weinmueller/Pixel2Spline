@@ -160,14 +160,11 @@ Polyline traceHoleContour(const BinaryImage & img, const Holes & holes, int id)
     return traceContour(img, i % img.width, i / img.width - 1, 6);
 }
 
-// Mean stroke width (black area / skeleton pixels) over the square root of the largest enclosed
-// white area: small for a thin stroke drawn around a region, large for a filled region with holes.
-double relativeStrokeWidth(const BinaryImage & img, int black, int largestHole, int maxSpurLength)
+int skeletonLength(const BinaryImage & img, int maxSpurLength)
 {
     BinaryImage skel = img;
     skeletonize(skel, maxSpurLength);
-    const int len = std::max(1, countBlack(skel));
-    return static_cast<double>(black) / len / std::sqrt(static_cast<double>(largestHole));
+    return std::max(1, countBlack(skel));
 }
 
 double signedArea(const Polyline & line)
@@ -191,6 +188,24 @@ void orient(Polyline & line, bool counterClockwise)
 
 } // namespace
 
+StrokeFigures measureStroke(const BinaryImage & input, int maxSpurLength)
+{
+    BinaryImage img = input;
+    keepSingleRegion(img);
+    StrokeFigures f;
+    f.black    = countBlack(img);
+    f.enclosed = findHoles(img).largest;
+    f.skeleton = skeletonLength(img, maxSpurLength);
+    return f;
+}
+
+bool isOutline(const StrokeFigures & f)
+{
+    // A closed stroke encloses a large white area and is thin relative to it.
+    return f.enclosed > 0 && f.enclosed >= 0.2 * f.black
+        && f.width() < 0.15 * std::sqrt(static_cast<double>(f.enclosed));
+}
+
 Boundary extractBoundary(const BinaryImage & input, RegionInput mode, int maxSpurLength, int minHoleArea)
 {
     BinaryImage img = input;
@@ -201,10 +216,12 @@ Boundary extractBoundary(const BinaryImage & input, RegionInput mode, int maxSpu
     Boundary b;
     if (mode == RegionInput::Auto)
     {
-        // A closed stroke encloses a large white area and is thin relative to it (plan 006).
-        const bool outline = holes.largest >= 0.2 * black
-                          && relativeStrokeWidth(img, black, holes.largest, maxSpurLength) < 0.15;
-        mode = outline ? RegionInput::Outline : RegionInput::Fill;
+        StrokeFigures f;
+        f.black    = black;
+        f.enclosed = holes.largest;
+        if (f.enclosed >= 0.2 * f.black) // the skeleton is only needed then
+            f.skeleton = skeletonLength(img, maxSpurLength);
+        mode = isOutline(f) ? RegionInput::Outline : RegionInput::Fill;
     }
     b.mode = mode;
 

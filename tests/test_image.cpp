@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <vector>
 
 int main()
 {
@@ -16,6 +19,16 @@ int main()
     CHECK(nBlack > 40000 && nBlack < 80000);
 
     CHECK_THROWS(p2s::loadBinaryImage(P2S_DATA_DIR "/does_not_exist.png"));
+
+    // Decoding from memory gives the same image; garbage throws.
+    {
+        std::ifstream in(P2S_DATA_DIR "/quad_filled.png", std::ios::binary);
+        const std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const p2s::BinaryImage mem = p2s::decodeBinaryImage(bytes.data(), bytes.size());
+        CHECK(mem.width == img.width && mem.height == img.height && mem.data == img.data);
+        const unsigned char junk[] = {1, 2, 3, 4};
+        CHECK_THROWS(p2s::decodeBinaryImage(junk, sizeof junk));
+    }
 
     // Smoothing: sigma 0 is the identity; a large square keeps its area within 1 %; a one-pixel
     // diagonal bridge between two squares is removed.

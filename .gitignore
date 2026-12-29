@@ -1,2 +1,6 @@
 # Build artifacts
 build/
+build-python/
+# Python environment for the module build
+.venv/
+__pycache__/
